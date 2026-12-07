@@ -17,3 +17,4 @@ Use [the full specification](EVOLUTION_SPEC.md) for product-wide acceptance and 
 | Runtime integrity | The pinned archive and extracted files are verified. Failed downloads preserve prior data. A second install reuses a verified runtime. |
 | Browser playback | Upload and publish the bundled Mega Drive homebrew ROMs through Library Manager, verify HTTP Range and isolation headers, and wait for the real emulator start event in Chromium. |
 | Catalog images | Missing or unreadable local images are omitted from the public API. The catalog renders fallback artwork without requesting missing URLs. Approved screenshots are recovered without replacing existing manual images. |
+| Standalone pilot | A controller on the maintenance branch deploys the approved SHA with locally pinned Docker images. It verifies the backup before switching and tests preservation, a successful deployment, and forced-failure rollback in isolation. |

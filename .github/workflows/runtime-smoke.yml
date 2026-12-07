@@ -100,3 +100,20 @@ jobs:
             echo 'Unexpected duplicate ISO MIME warning' >&2
             exit 1
           fi
+
+  standalone-pilot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: false
+      - name: Verify the archive extractor
+        run: |
+          if ! command -v 7z; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq 7zip
+          fi
+      - name: Test pinned deployment and rollback as root
+        run: sudo bash tests/pilot-standalone-smoke.sh

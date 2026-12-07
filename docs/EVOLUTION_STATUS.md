@@ -13,3 +13,7 @@ Local validation covered a verified clean EmulatorJS install, missing and corrup
 Image regression coverage verifies that stale preset paths are omitted, a local placeholder renders in Chromium, approved gameplay and title assets can be restored through the worker, and manual files survive. The image provider response is controlled in the automated test. No production image permissions or source approvals were inferred.
 
 Hosted CI and owner review are part of the maintenance acceptance checkpoint. Production rollout requires separate owner approval.
+
+## Production pilot preparation
+
+The deployment remains pinned to `aeae08c826491fca602685d4c3939936527c310e`. The maintenance branch carries a separate [operator procedure](ru/PRODUCTION_PILOT_RP00.md) and a root-run integration test. The pilot uses an independently verified checkout and image archive for rollback, preserves the existing library and configuration, and keeps external metadata processing disabled. Rollout remains an owner decision.
