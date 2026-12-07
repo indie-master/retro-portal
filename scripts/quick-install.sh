@@ -111,47 +111,6 @@ safe_existing_checkout() {
   return 0
 }
 
-backend_ids() {
-  local uid=1000 gid=1000 value=''
-  if [[ -f "$INSTALL_DIR/.env" ]]; then
-    value="$(sed -n 's/^PUID=//p' "$INSTALL_DIR/.env" | tail -1 | tr -d '[:space:]' || true)"
-    [[ "$value" =~ ^[0-9]+$ ]] && uid="$value"
-    value="$(sed -n 's/^PGID=//p' "$INSTALL_DIR/.env" | tail -1 | tr -d '[:space:]' || true)"
-    [[ "$value" =~ ^[0-9]+$ ]] && gid="$value"
-  fi
-  printf '%s:%s\n' "$uid" "$gid"
-}
-
-prepare_mutable_dirs() {
-  local dir file ids uid gid
-  ids="$(backend_ids)"
-  uid="${ids%%:*}"
-  gid="${ids##*:}"
-
-  for dir in \
-    "$INSTALL_DIR/catalog" \
-    "$INSTALL_DIR/games/roms" \
-    "$INSTALL_DIR/games/bios" \
-    "$INSTALL_DIR/public/covers/library" \
-    "$INSTALL_DIR/public/screenshots/library"; do
-    mkdir -p "$dir"
-    find "$dir" -type d -exec chown "$uid:$gid" {} +
-    find "$dir" -type d -exec chmod 0755 {} +
-  done
-
-  for file in \
-    "$INSTALL_DIR/catalog/admin-token" \
-    "$INSTALL_DIR/catalog/runtime-games.json" \
-    "$INSTALL_DIR/catalog/stats.json" \
-    "$INSTALL_DIR/catalog/activity.json" \
-    "$INSTALL_DIR/catalog/metadata-proposals.json"; do
-    [[ -e "$file" ]] && chown "$uid:$gid" "$file"
-  done
-
-  # Artwork is small and may be refreshed by metadata jobs, so normalize existing file ownership there.
-  chown -R "$uid:$gid" "$INSTALL_DIR/public/covers/library" "$INSTALL_DIR/public/screenshots/library"
-}
-
 ensure_bootstrap_tools
 mkdir -p "$(dirname "$INSTALL_DIR")"
 
@@ -173,12 +132,10 @@ else
   git clone --branch "$BRANCH" --single-branch "$REPO_URL" "$INSTALL_DIR"
 fi
 
-prepare_mutable_dirs
 chmod 0755 "$INSTALL_DIR" "$INSTALL_DIR/scripts" "$INSTALL_DIR/scripts/install.sh" "$INSTALL_DIR/scripts/update.sh"
 
 printf '\nRetro Portal checkout: %s\n' "$INSTALL_DIR"
 printf 'Application runtime: Docker Compose\n'
-printf 'Mutable library paths are prepared for the non-root backend container.\n\n'
 
 cd "$INSTALL_DIR"
 

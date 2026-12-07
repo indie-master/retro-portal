@@ -1,4 +1,4 @@
-name: Runtime Static Smoke
+name: Runtime Browser Smoke
 
 on:
   push:
@@ -7,27 +7,32 @@ on:
   workflow_dispatch:
 
 jobs:
-  emulatorjs-static:
+  emulatorjs-browser:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: false
 
-      - name: Validate runtime installer and updater contracts
-        run: |
-          grep -q 'find "$DEST/data" -type d -exec chmod 0755' scripts/install-emulatorjs.sh
-          grep -q 'find "$DEST/data" -type f -exec chmod 0644' scripts/install-emulatorjs.sh
-          grep -q 'mobile disc extension requires the pinned 4.2.3' scripts/install-emulatorjs.sh
-          grep -q 'location \^~ /emulatorjs/' nginx.conf
-          grep -q 'force-recreate.*FRONTEND_SERVICE' scripts/update.sh
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
 
-      - name: Start portal with runtime fixture
+      - name: Install runtime and browser test tools
         run: |
-          mkdir -p emulatorjs/data
-          printf 'window.__retroRuntimeSmoke = true;\n    const config = {};\n' > emulatorjs/data/loader.js
-          chmod 0755 emulatorjs emulatorjs/data
-          chmod 0644 emulatorjs/data/loader.js
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq p7zip-full
+          npm install --prefix "$RUNNER_TEMP/retro-playwright" playwright@1.55.0
+          "$RUNNER_TEMP/retro-playwright/node_modules/.bin/playwright" install --with-deps chromium
+
+      - name: Verify the runtime installer
+        run: ./tests/emulator-installer-smoke.sh
+
+      - name: Verify portal runtime and emulator in Chromium
+        env:
+          RETRO_PORTAL_URL: http://retro.localhost:18091
+        run: |
+          ./scripts/install-emulatorjs.sh 4.2.3
 
           cat >.env <<EOF
           PORT=18091
@@ -51,7 +56,8 @@ jobs:
           done
 
           curl -fsS http://127.0.0.1:18091/healthz >/dev/null
-          curl -fsS http://127.0.0.1:18091/emulatorjs/data/loader.js | grep -q '__retroRuntimeSmoke'
+          curl -fsS http://127.0.0.1:18091/readyz | jq -e '.runtimeReady'
+          NODE_PATH="$RUNNER_TEMP/retro-playwright/node_modules" node tests/emulator-browser-smoke.cjs
           curl -fsS http://127.0.0.1:18091/emulatorjs-mobile-loader.js | grep -q 'mobileDiscStream'
           curl -fsS http://127.0.0.1:18091/mobile-disc-stream.js | grep -q 'CHUNK_BYTES'
 

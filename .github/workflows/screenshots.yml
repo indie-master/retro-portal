@@ -20,6 +20,11 @@ jobs:
       - uses: actions/checkout@v4
       - name: Prepare demo ROMs
         run: ./scripts/install-homebrew-roms.sh
+      - name: Install EmulatorJS
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq p7zip-full
+          ./scripts/install-emulatorjs.sh 4.2.3
       - name: Start Retro Portal
         run: |
           cat >.env <<EOF
@@ -41,7 +46,7 @@ jobs:
           curl -fSI http://127.0.0.1:8088/ >/dev/null
           curl -fSI http://127.0.0.1:8088/local.html >/dev/null
           curl -fSI http://127.0.0.1:8088/admin.html >/dev/null
-          curl -fsS http://127.0.0.1:8088/api/games >/dev/null
+          curl -fsS http://127.0.0.1:8088/readyz | jq -e '.runtimeReady'
           test -s catalog/admin-token
       - name: Install Playwright
         run: |

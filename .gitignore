@@ -16,6 +16,7 @@ cluster/nodes.conf
 # Runtime emulator data
 emulatorjs/data/
 emulatorjs/VERSION
+/.emulatorjs-install.*/
 flycast-wasm/*
 !flycast-wasm/.gitkeep
 

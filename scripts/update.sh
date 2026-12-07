@@ -4,6 +4,8 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=lib/common.sh
 source "$ROOT_DIR/scripts/lib/common.sh"
+# shellcheck source=lib/check-standalone.sh
+source "$ROOT_DIR/scripts/lib/check-standalone.sh"
 cd "$ROOT_DIR"
 
 MODE='auto'
@@ -94,13 +96,6 @@ elif ((NO_GIT == 0)); then
   warn 'This checkout is not a Git work tree; continuing as --no-git.'
 fi
 
-if [[ ! -f emulatorjs/data/loader.js ]]; then
-  info 'EmulatorJS runtime is missing; installing pinned runtime...'
-  ./scripts/install-emulatorjs.sh 4.2.3
-fi
-grep -qF '    const config = {};' emulatorjs/data/loader.js || \
-  die 'Installed EmulatorJS runtime is incompatible with mobile disc streaming. Run ./scripts/install-emulatorjs.sh 4.2.3 and retry.'
-
 refresh_frontend() {
   # Remount replaced Nginx files without unnecessarily restarting backend state.
   "${COMPOSE[@]}" up -d --no-deps --force-recreate "$FRONTEND_SERVICE" || return 1
@@ -109,6 +104,10 @@ refresh_frontend() {
 
 update_containers() {
   info "Updating $MODE containers..."
+  ./scripts/install-emulatorjs.sh 4.2.3 || return 1
+  if [[ "$MODE" == standalone ]]; then
+    python3 ./scripts/repair-runtime-permissions.py || return 1
+  fi
   "${COMPOSE[@]}" pull --ignore-buildable || true
   "${COMPOSE[@]}" build --pull || return 1
   "${COMPOSE[@]}" up -d --remove-orphans || return 1
@@ -116,9 +115,14 @@ update_containers() {
 }
 
 health_ok() {
-  local i
+  local i phase="${1:-update}" url="http://127.0.0.1:$APP_PORT"
   for i in $(seq 1 40); do
-    if curl -fsS "http://127.0.0.1:$APP_PORT/healthz" >/dev/null 2>&1; then return 0; fi
+    if [[ "$MODE" == edge || "$phase" == rollback ]]; then
+      if curl -fsS --max-time 5 "$url/healthz" >/dev/null 2>&1 &&
+         curl -fsS --max-time 5 "$url/emulatorjs/data/loader.js" >/dev/null 2>&1; then return 0; fi
+    elif standalone_ready "$url" && check_standalone_admin "${COMPOSE[@]}"; then
+      return 0
+    fi
     sleep 1
   done
   return 1
@@ -126,13 +130,13 @@ health_ok() {
 
 rollback() {
   [[ -n "$OLD_SHA" && $UPDATED_GIT -eq 1 ]] || return 1
-  fail 'Post-update health check failed. Rolling repository and containers back to the previous commit.'
+  fail 'Update or readiness check failed. Rolling repository and containers back to the previous commit.'
   git reset --hard "$OLD_SHA" || return 1
   if [[ "$MODE" == edge ]]; then COMPOSE=(docker compose --env-file .env.edge -f docker-compose.edge.yml); else COMPOSE=(docker compose); fi
   "${COMPOSE[@]}" build || return 1
   "${COMPOSE[@]}" up -d --remove-orphans || return 1
   refresh_frontend || return 1
-  if health_ok; then ok "Rollback succeeded; deployment is healthy again at commit $OLD_SHA."; return 0; fi
+  if health_ok rollback; then ok "Rollback succeeded; deployment is healthy again at commit $OLD_SHA."; return 0; fi
   fail 'Rollback was attempted but the local health check is still failing. Inspect docker compose logs immediately.'
   return 1
 }
@@ -144,7 +148,7 @@ if ! update_containers || ! health_ok; then
 fi
 
 NEW_SHA="$(git rev-parse HEAD 2>/dev/null || echo n/a)"
-ok "$MODE deployment is healthy on 127.0.0.1:$APP_PORT."
+ok "$MODE deployment is ready on 127.0.0.1:$APP_PORT."
 echo "Version: $(cat VERSION 2>/dev/null || echo unknown)"
 echo "Commit:  $NEW_SHA"
 if [[ "$MODE" == standalone ]]; then echo 'Recommended: ./scripts/doctor.sh'; fi

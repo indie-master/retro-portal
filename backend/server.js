@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
+import { emulatorRuntimeReady, standaloneRuntimeReady } from './emulator-runtime.js';
 
 const PORT = Number(process.env.PORT || 3000);
 const CATALOG_FILE = process.env.CATALOG_FILE || '/data/runtime-games.json';
@@ -115,7 +116,7 @@ function prettyTitle(value) {
 
 function inferSystemKey(fileName) {
   const ext = path.extname(String(fileName || '')).toLowerCase();
-  return ({ '.nes': 'nes', '.sfc': 'snes', '.smc': 'snes', '.gb': 'gb', '.gbc': 'gb', '.gba': 'gba', '.md': 'megadrive', '.gen': 'megadrive', '.z64': 'n64', '.n64': 'n64', '.v64': 'n64', '.gdi': 'dreamcast', '.cdi': 'dreamcast' })[ext] || null;
+  return ({ '.nes': 'nes', '.sfc': 'snes', '.smc': 'snes', '.gb': 'gb', '.gbc': 'gb', '.gba': 'gba', '.md': 'megadrive', '.gen': 'megadrive', '.pbp': 'ps1', '.z64': 'n64', '.n64': 'n64', '.v64': 'n64', '.gdi': 'dreamcast', '.cdi': 'dreamcast' })[ext] || null;
 }
 
 function systemKeyByLabel(label) {
@@ -290,9 +291,9 @@ async function hydrateGame(game) {
   const missingBios = biosFiles.filter((_, index) => !biosStates[index]);
   const engine = game.engine || 'emulatorjs';
   const experimental = engine === 'flycast-wasm' || Boolean(game.experimental);
-  const runtimeReady = !experimental;
+  const runtimeReady = !experimental && engine === 'emulatorjs' && await emulatorRuntimeReady(game.core);
   const playable = installed && biosInstalled && runtimeReady;
-  const status = experimental ? 'experimental' : !installed ? 'rom-missing' : !biosInstalled ? 'bios-missing' : 'ready';
+  const status = experimental ? 'experimental' : !installed ? 'rom-missing' : !biosInstalled ? 'bios-missing' : !runtimeReady ? 'runtime-missing' : 'ready';
   return {
     id: game.id,
     gameId: Number(game.gameId),
@@ -420,7 +421,7 @@ function validateMagic(ext, sample) {
   return checker ? checker(sample) : true;
 }
 
-async function writeRequestBodyToFile(req, destination, ext) {
+async function writeRequestBodyToFile(req, destination, ext, requireMegaDriveHeader = false) {
   await fs.mkdir(path.dirname(destination), { recursive: true });
   const tmp = `${destination}.upload-${crypto.randomUUID()}`;
   const handle = await fs.open(tmp, 'wx', 0o600);
@@ -437,6 +438,11 @@ async function writeRequestBodyToFile(req, destination, ext) {
       await handle.write(chunk);
     }
     if (!bytes) throw Object.assign(new Error('empty-upload'), { status: 400 });
+    if (requireMegaDriveHeader && !['SEGA MEGA DRIVE', 'SEGA GENESIS'].some(
+      marker => sample.subarray(0x100, 0x100 + marker.length).toString('ascii') === marker
+    )) {
+      throw Object.assign(new Error('system-required'), { status: 422, needsSystem: true });
+    }
     if (!validateMagic(ext, sample)) throw Object.assign(new Error('file-signature-mismatch'), { status: 415 });
   } catch (error) {
     await handle.close().catch(() => {});
@@ -452,15 +458,18 @@ async function uploadRom(req) {
   const originalName = safeFileName(req.headers['x-file-name']);
   if (!originalName) throw Object.assign(new Error('missing-file-name'), { status: 400 });
   let systemKey = String(req.headers['x-system'] || 'auto').toLowerCase();
-  if (systemKey === 'auto') systemKey = inferSystemKey(originalName);
-  if (!systemKey || !SYSTEMS[systemKey]) throw Object.assign(new Error('system-required'), { status: 422, needsSystem: true });
-  const system = SYSTEMS[systemKey];
   const ext = path.extname(originalName).toLowerCase();
+  const detectMegaDrive = systemKey === 'auto' && ext === '.bin';
+  if (systemKey === 'auto') systemKey = detectMegaDrive ? 'megadrive' : inferSystemKey(originalName);
+  if (!systemKey || !Object.hasOwn(SYSTEMS, systemKey)) {
+    throw Object.assign(new Error('system-required'), { status: 422, needsSystem: true });
+  }
+  const system = SYSTEMS[systemKey];
   if (!system.extensions.includes(ext)) throw Object.assign(new Error(`unsupported-extension-for-${systemKey}`), { status: 415 });
   if (ext === '.zip' && !ALLOW_ZIP_ROMS) throw Object.assign(new Error('zip-roms-disabled'), { status: 415 });
   if (['.cue', '.gdi'].includes(ext)) throw Object.assign(new Error('multi-file-format-use-sftp-scan'), { status: 422 });
   const tempDestination = path.join(ROM_ROOT, system.dir, `.incoming-${crypto.randomUUID()}${ext}`);
-  const upload = await writeRequestBodyToFile(req, tempDestination, ext);
+  const upload = await writeRequestBodyToFile(req, tempDestination, ext, detectMegaDrive);
   const storedName = `${slugify(prettyTitle(originalName))}-${upload.sha256.slice(0, 12)}${ext}`;
   const destination = path.join(ROM_ROOT, system.dir, storedName);
   await fs.rename(tempDestination, destination);
@@ -710,6 +719,10 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || '/', 'http://localhost');
   try {
     if (url.pathname === '/healthz') { res.writeHead(204, { 'cache-control': 'no-store' }); return res.end(); }
+    if (url.pathname === '/readyz' && req.method === 'GET') {
+      const runtimeReady = await standaloneRuntimeReady();
+      return json(res, runtimeReady ? 200 : 503, { ok: runtimeReady, runtimeReady });
+    }
     if (url.pathname === '/api/status' && req.method === 'GET') return json(res, 200, { ok: true, ...aggregatePresence(), real: true, ts: Date.now() });
     if (url.pathname === '/api/activity' && req.method === 'GET') return json(res, 200, await activityPayload());
     if (url.pathname === '/api/games' && req.method === 'GET') return json(res, 200, { games: await getPublicGames() });
@@ -743,6 +756,7 @@ const server = http.createServer(async (req, res) => {
             ready: games.filter((game) => game.playable).length,
             missingRom: games.filter((game) => !game.installed).length,
             missingBios: games.filter((game) => game.installed && game.biosRequired && !game.biosInstalled).length,
+            missingRuntime: games.filter((game) => game.status === 'runtime-missing').length,
             pendingMetadata: games.filter((game) => game.pendingMetadata).length,
             experimental: games.filter((game) => game.experimental).length
           }
