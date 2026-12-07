@@ -16,20 +16,23 @@
     const marker = '    const config = {};';
     if (!source.includes(marker)) throw new Error('Unsupported EmulatorJS loader version');
 
-    const extension = [
-      '    await new Promise((resolve, reject) => {',
-      '        const script = document.createElement("script");',
-      '        script.src = "/mobile-disc-stream.js";',
-      '        script.onload = resolve;',
-      '        script.onerror = () => {',
-      '            const error = new Error("Failed to load mobile disc extension");',
-      '            window.dispatchEvent(new CustomEvent("retro:emulator-error", { detail: error }));',
-      '            reject(error);',
-      '        };',
-      '        document.head.appendChild(script);',
-      '    });',
-      '    const config = { mobileDiscStream: window.EJS_mobileDiscStream === true };'
-    ].join('\n');
+    const extensions = ['/mobile-player.js'];
+    if (window.EJS_mobileDiscStream === true) extensions.push('/mobile-disc-stream.js');
+    const extension = `    for (const path of ${JSON.stringify(extensions)}) {
+        const loaded = await new Promise(resolve => {
+            const script = document.createElement("script");
+            script.src = path;
+            script.onload = () => resolve(true);
+            script.onerror = () => {
+                const error = new Error("Не удалось загрузить модуль проигрывателя: " + path);
+                window.dispatchEvent(new CustomEvent("retro:emulator-error", { detail: error }));
+                resolve(false);
+            };
+            document.head.appendChild(script);
+        });
+        if (!loaded) return;
+    }
+    const config = { mobileDiscStream: window.EJS_mobileDiscStream === true };`;
     const patchedSource = source.replace(marker, extension);
     const blobUrl = URL.createObjectURL(new Blob([patchedSource], { type: 'text/javascript' }));
     const script = document.createElement('script');

@@ -1,0 +1,39 @@
+/* Replace the 4.2.3 iOS audio prompt, leaving the emulator pause controls intact. */
+(() => {
+  EmulatorJS.prototype.checkStarted = function checkMobileAudio() {
+    const audio = this.Module.AL?.currentCtx?.audioCtx;
+    if (!audio || !['suspended', 'interrupted'].includes(audio.state)) return;
+
+    const prompt = document.createElement('div');
+    prompt.className = 'player-audio-prompt';
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = 'Продолжить игру';
+    const message = document.createElement('span');
+    message.setAttribute('role', 'status');
+    prompt.append(button, message);
+    this.elements.parent.appendChild(prompt);
+
+    const close = () => {
+      prompt.remove();
+      audio.removeEventListener('statechange', onStateChange);
+      window.removeEventListener('pagehide', close);
+    };
+    const onStateChange = () => {
+      if (audio.state === 'running' || audio.state === 'closed') close();
+    };
+    audio.addEventListener('statechange', onStateChange);
+    window.addEventListener('pagehide', close, { once: true });
+    this.on('exit', close);
+    button.addEventListener('click', async () => {
+      try {
+        await audio.resume();
+        onStateChange();
+        if (prompt.isConnected) message.textContent = 'Коснитесь кнопки ещё раз, чтобы включить звук.';
+      } catch {
+        message.textContent = 'Не удалось включить звук. Попробуйте ещё раз.';
+      }
+    });
+    onStateChange();
+  };
+})();

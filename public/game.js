@@ -79,9 +79,9 @@ function syncFullscreenButton() {
 
 fullscreenButton?.addEventListener('click', toggleFullscreen);
 controlsButton?.addEventListener('click', () => loadedGame && window.RetroControls?.open(loadedGame));
-window.addEventListener('retro:emulator-error', () => {
+window.addEventListener('retro:emulator-error', ({ detail }) => {
   runtimeStarted = false;
-  showError('Не удалось загрузить эмулятор. Обновите страницу и попробуйте ещё раз.');
+  showError(detail?.message || 'Не удалось загрузить эмулятор. Обновите страницу и попробуйте ещё раз.');
 });
 document.addEventListener('fullscreenchange', syncFullscreenButton);
 document.addEventListener('webkitfullscreenchange', syncFullscreenButton);
@@ -218,7 +218,7 @@ function startEmulator(game) {
   configureEmulator(game);
   window.RetroPresence?.playing(game.id);
   const script = document.createElement('script');
-  script.src = window.EJS_mobileDiscStream ? '/emulatorjs-mobile-loader.js' : '/emulatorjs/data/loader.js';
+  script.src = touchLike ? '/emulatorjs-mobile-loader.js' : '/emulatorjs/data/loader.js';
   script.async = true;
   script.onerror = () => {
     script.remove();

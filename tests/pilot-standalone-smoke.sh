@@ -34,7 +34,7 @@ cat > "$STAGE/faults/curl" <<'CURL'
 set -euo pipefail
 for arg in "$@"; do
   if [[ "${PILOT_TEST_FAULT:-}" == readiness && "$arg" == http://127.0.0.1:*/readyz ]]; then
-    [[ "$(git -C "$RETRO_PILOT_ROOT" rev-parse --short HEAD)" == aeae08c ]]
+    [[ "$(git -C "$RETRO_PILOT_ROOT" rev-parse HEAD)" == "$PILOT_TEST_EXPECT_SHA" ]]
     touch "$PILOT_TEST_CACHE.readiness-failed"
     exit 22
   fi
@@ -146,6 +146,30 @@ curl -fsS "http://127.0.0.1:$PORT/readyz" | jq -e '.runtimeReady == true'
 (cd "$RETRO_PILOT_ROOT" && sha256sum --quiet -c "$STAGE/user-data")
 record="$(find "$STAGE/.portal-fixture-rp00-pilot" -name state -exec grep -lx active {} +)"
 record="$(dirname "$record")"
+if [[ -n "${RETRO_PILOT_UPGRADE_SHA:-}" && "$RETRO_PILOT_UPGRADE_SHA" != "$CANDIDATE" ]]; then
+  upgrade_sha="$RETRO_PILOT_UPGRADE_SHA"
+  bash ./pilot.sh upgrade "$upgrade_sha" "$record"
+  verify_active() {
+    local expected="$1"
+    test "$(git -C "$RETRO_PILOT_ROOT" rev-parse HEAD)" = "$expected"
+    cmp "$RETRO_PILOT_ROOT/docker-compose.override.yml" "$record/pilot-images.yml"
+    for service in backend metadata web; do
+      docker inspect --format '{{.Image}}' "$(compose ps -q "$service")"
+    done | diff -u "$record/candidate-image-ids" -
+    (cd "$RETRO_PILOT_ROOT" && sha256sum --quiet -c "$STAGE/user-data")
+  }
+  verify_active "$upgrade_sha"
+  upgraded="$(find "$STAGE/.portal-fixture-rp00-pilot" -name candidate-sha -exec grep -lx "$upgrade_sha" {} +)"
+  upgraded="$(dirname "$upgraded")"
+  bash ./pilot.sh rollback "$upgraded"
+  verify_active "$CANDIDATE"
+  if PILOT_TEST_FAULT=readiness PILOT_TEST_EXPECT_SHA="$upgrade_sha" \
+    bash ./pilot.sh upgrade "$upgrade_sha" "$record"; then exit 1; fi
+  test -e "$PILOT_TEST_CACHE.readiness-failed"
+  rm -- "$PILOT_TEST_CACHE.readiness-failed"
+  verify_active "$CANDIDATE"
+  echo 'Active pilot update kept the image IDs and survived both rollback paths.'
+fi
 # Force restoration from the exported image archive.
 docker image rm "$(<"$record/tag"):old-backend" >/dev/null
 bash ./pilot.sh rollback "$record"
@@ -157,8 +181,9 @@ check_baseline
 compose up -d --force-recreate --no-build --pull never >/dev/null
 curl -fsS --retry 8 --retry-all-errors --retry-delay 1 "http://127.0.0.1:$PORT/healthz" >/dev/null
 cd "$STAGE"
-if PILOT_TEST_FAULT=readiness bash ./pilot.sh deploy; then exit 1; fi
+if PILOT_TEST_FAULT=readiness PILOT_TEST_EXPECT_SHA="$CANDIDATE" bash ./pilot.sh deploy; then exit 1; fi
 test -e "$PILOT_TEST_CACHE.readiness-failed"
 check_baseline
-test "$(find "$STAGE/.portal-fixture-rp00-pilot" -name state -exec grep -lx rolled-back {} + | wc -l)" = 2
+test -z "$(find "$STAGE/.portal-fixture-rp00-pilot" -name state -exec grep -lx snapshot-verified {} +)"
+test "$(find "$STAGE/.portal-fixture-rp00-pilot" -name state -exec grep -lx rolled-back {} + | wc -l)" -ge 2
 echo 'Pilot upgrade, manual rollback with image reload, build failure, and automatic readiness rollback verified.'

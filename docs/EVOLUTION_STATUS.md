@@ -17,3 +17,10 @@ Hosted CI and owner review are part of the maintenance acceptance checkpoint. Pr
 ## Production pilot preparation
 
 The deployment remains pinned to `aeae08c826491fca602685d4c3939936527c310e`. The maintenance branch carries a separate [operator procedure](ru/PRODUCTION_PILOT_RP00.md) and a root-run integration test. The pilot uses an independently verified checkout and image archive for rollback, preserves the existing library and configuration, and keeps external metadata processing disabled. Rollout remains an owner decision.
+
+
+## RP-00.1
+
+The owner confirmed the yacht-91 pilot on `aeae08c826491fca602685d4c3939936527c310e` and reported mobile PlayStation startup failures on a physical iPhone. The shipped 4.2.3 PCSX-ReARMed and Beetle PSX glue constructs `GameManager.FS` before `downloadRom()`. It exports `ftruncate(fd, size)` and omits `allocate`. The loader now writes validated Range streams into one pre-sized MEMFS file. A separate mobile audio prompt replaces the upstream blank popup title and untranslated resume instruction.
+
+Chromium ran both original generated discs (CHD and PBP) with real PCSX-ReARMed WASM and its HLE BIOS, verifying Range requests and a frame rendered by the test program. Browser automation covers the audio prompt, touch pause/resume and fullscreen. Physical iPhone acceptance remains a release gate. See the [active pilot upgrade and rollback](ru/PRODUCTION_PILOT_RP001.md).

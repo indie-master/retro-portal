@@ -1,0 +1,185 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const { chromium, webkit, devices } = require('playwright');
+
+const base = new URL(process.env.RETRO_PORTAL_URL || 'http://retro.localhost:18091');
+const api = new URL(base);
+api.hostname = '127.0.0.1';
+const fixtureDirectory = process.env.PSX_FIXTURES;
+const browserName = process.argv[2] || 'chromium';
+
+async function installFixtures() {
+  const token = (await fs.readFile('catalog/admin-token', 'utf8')).trim();
+  const games = [];
+  for (const format of ['chd', 'pbp']) {
+    const name = `rp001-${format}.${format}`;
+    const rom = await fs.readFile(path.join(fixtureDirectory, name));
+    const response = await fetch(new URL('/api/admin/upload/rom', api), {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'X-File-Name': name, 'X-System': 'ps1' },
+      body: rom
+    });
+    assert.equal(response.status, 201);
+    const { game } = await response.json();
+    assert.equal(game.core, 'psx');
+    assert.equal(game.romBytes, rom.length);
+    games.push({ ...game, format, rom });
+  }
+
+  // This is an isolated catalog fixture for the bundled PCSX-ReARMed HLE BIOS.
+  // Commercial games still use their configured BIOS requirement.
+  const filename = 'catalog/runtime-games.json';
+  const catalog = JSON.parse(await fs.readFile(filename, 'utf8'));
+  for (const game of games) catalog.games.find(entry => entry.id === game.id).bios = [];
+  await fs.writeFile(`${filename}.rp001.tmp`, JSON.stringify(catalog), { mode: 0o600 });
+  await fs.rename(`${filename}.rp001.tmp`, filename);
+  return games;
+}
+
+async function setupPage(browser) {
+  const { defaultBrowserType, ...iphone } = devices['iPhone 13'];
+  const context = await browser.newContext({ ...iphone, viewport: { width: 844, height: 390 } });
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  return { context, page, errors };
+}
+
+async function checkProgram(page) {
+  const canvas = page.locator('#game canvas').first();
+  // The homebrew program paints green after the BIOS has handed over execution.
+  // Canvas/started alone could also be true while a game is stuck in BIOS.
+  for (let attempt = 0; attempt < 16; attempt++) {
+    const png = await canvas.screenshot({ timeout: 5000 });
+    const color = await page.evaluate(async data => {
+      const screenshot = new Image();
+      screenshot.src = `data:image/png;base64,${data}`;
+      await screenshot.decode();
+      const sampler = document.createElement('canvas');
+      sampler.width = sampler.height = 1;
+      const ctx = sampler.getContext('2d');
+      ctx.drawImage(screenshot, screenshot.width / 2, screenshot.height / 2, 1, 1, 0, 0, 1, 1);
+      return Array.from(ctx.getImageData(0, 0, 1, 1).data);
+    }, png.toString('base64'));
+    if (color[1] > 125 && color[0] < 80 && color[2] < 115) return;
+    if (attempt === 15) assert.fail(`Homebrew program did not render its green frame: ${color}`);
+  }
+}
+
+async function checkDisc(browser, game) {
+  const { context, page, errors } = await setupPage(browser);
+  try {
+    const ranges = [];
+    const cores = [];
+    page.on('response', response => {
+      const pathname = new URL(response.url()).pathname;
+      if (pathname === game.romUrl) ranges.push(response);
+      if (/\/pcsx_rearmed(?:-legacy)?-wasm\.data$/.test(pathname)) cores.push(response);
+    });
+    const response = await page.goto(new URL(`/game.html?id=${game.id}`, base).href);
+    assert.equal(response.status(), 200);
+    const headers = response.headers();
+    assert.match(headers['content-security-policy'], /script-src[^;]*'wasm-unsafe-eval'[^;]*blob:/);
+    assert.equal(headers['cross-origin-opener-policy'], 'same-origin');
+    assert.equal(headers['cross-origin-embedder-policy'], 'require-corp');
+    assert.equal(headers['cross-origin-resource-policy'], 'same-origin');
+    assert.equal(await page.evaluate(() => crossOriginIsolated), true);
+    await page.waitForFunction(() => window.EJS_emulator?.started === true ||
+      window.EJS_emulator?.failedToStart === true, null, { timeout: 45_000 });
+    const runtime = await page.evaluate(() => {
+      const instance = window.EJS_emulator;
+      const fs = instance.gameManager.FS;
+      return {
+        started: instance.started,
+        error: instance.textElem?.innerText,
+        core: instance.getCore(),
+        threads: instance.config.threads,
+        methods: [typeof fs.allocate, typeof fs.ftruncate],
+        size: instance.fileName ? fs.stat(instance.fileName).size : null
+      };
+    });
+    assert.deepEqual(runtime.methods, ['undefined', 'function']);
+    assert.equal(runtime.started, true, runtime.error);
+    assert.equal(runtime.core, 'pcsx_rearmed');
+    assert.equal(runtime.threads, false);
+    assert.equal(runtime.size, game.rom.length);
+    assert.ok(cores.some(item => item.ok()), 'real PCSX-ReARMed WASM package must be loaded');
+    assert.ok(ranges.some(item => item.request().method() === 'HEAD'));
+    let offset = 0;
+    for (const item of ranges.filter(item => item.request().method() === 'GET')) {
+      assert.equal(item.status(), 206);
+      const [, first, last, total] = item.headers()['content-range'].match(/^bytes (\d+)-(\d+)\/(\d+)$/).map(Number);
+      assert.equal(first, offset);
+      assert.equal(total, game.rom.length);
+      assert.ok(last - first + 1 <= 4 * 1024 * 1024);
+      offset = last + 1;
+    }
+    assert.ok(ranges.filter(item => item.status() === 206).length >= 2);
+    assert.equal(offset, game.rom.length, 'all disc bytes must arrive in validated 206 responses');
+    const resume = page.getByRole('button', { name: 'Продолжить игру' });
+    if (await resume.isVisible()) {
+      await resume.tap();
+      await resume.waitFor({ state: 'hidden', timeout: 5000 });
+    }
+    await checkProgram(page);
+    const touch = page.locator('#game .b_cross').first();
+    await touch.waitFor({ timeout: 5000 });
+    await touch.tap();
+    assert.deepEqual(errors, [], errors.join('\n'));
+    console.log(`${browserName}: real PCSX-ReARMed streamed and executed ${game.format.toUpperCase()} (${game.rom.length} bytes).`);
+  } finally {
+    await context.close();
+  }
+}
+
+async function checkPause(browser) {
+  const { context, page, errors } = await setupPage(browser);
+  try {
+    await page.goto(new URL('/game.html?id=tank-battle', base).href);
+    await page.waitForFunction(() => window.EJS_emulator?.started, null, { timeout: 45_000 });
+    await page.evaluate(async () => {
+      const emulator = window.EJS_emulator;
+      await emulator.Module.AL.currentCtx.audioCtx.suspend();
+      emulator.checkStarted();
+    });
+    const resume = page.getByRole('button', { name: 'Продолжить игру' });
+    await resume.waitFor();
+    assert.doesNotMatch(await page.locator('#game').innerText(), /undefined|Click to resume Emulator/);
+    await resume.tap();
+    await resume.waitFor({ state: 'hidden', timeout: 5000 });
+    await page.evaluate(() => window.EJS_emulator.menu.open(true));
+    await page.locator('.ejs_menu_bar button').filter({ hasText: /^Пауза$/ }).first().tap();
+    assert.equal(await page.evaluate(() => window.EJS_emulator.paused), true);
+    await page.locator('.ejs_menu_bar button').filter({ hasText: /^Играть$/ }).first().tap();
+    assert.equal(await page.evaluate(() => window.EJS_emulator.paused), false);
+    await page.locator('#fullscreenGame').tap();
+    await page.waitForFunction(() => document.fullscreenElement ||
+      document.webkitFullscreenElement || document.body.classList.contains('player-fullscreen-fallback'));
+    assert.deepEqual(errors, [], errors.join('\n'));
+    console.log(`${browserName}: localized Mega Drive audio overlay, touch pause/resume and fullscreen passed.`);
+  } finally {
+    await context.close();
+  }
+}
+
+async function main() {
+  assert.ok(fixtureDirectory, 'Set PSX_FIXTURES to the generated images directory');
+  const games = await installFixtures();
+  const engine = { chromium, webkit }[browserName];
+  assert.ok(engine, 'Use chromium or webkit');
+  const browser = await engine.launch(browserName === 'chromium'
+    ? { executablePath: process.env.CHROMIUM_EXECUTABLE || undefined, args: ['--disable-dev-shm-usage'] }
+    : {});
+  try {
+    for (const game of games) await checkDisc(browser, game);
+    await checkPause(browser);
+  } finally {
+    await browser.close();
+  }
+}
+
+main().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});

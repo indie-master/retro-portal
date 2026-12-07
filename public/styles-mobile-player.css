@@ -161,3 +161,30 @@
   .local-page .playerbar #nowPlaying { flex: 1 0 100%; white-space: normal; }
   .local-page .game-frame { touch-action: none; }
 }
+
+.player-audio-prompt {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 8px;
+  padding: 16px;
+  background: rgb(0 0 0 / 68%);
+  color: #fff;
+  text-align: center;
+}
+
+.player-audio-prompt button {
+  min-height: 44px;
+  padding: 8px 18px;
+  border: 1px solid #d99a47;
+  border-radius: 8px;
+  background: #10191f;
+  color: inherit;
+  font: inherit;
+  touch-action: manipulation;
+}
+
+.player-audio-prompt span:empty { display: none; }
