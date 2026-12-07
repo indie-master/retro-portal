@@ -70,6 +70,10 @@ async function checkProgram(page) {
 async function checkDisc(browser, game) {
   const { context, page, errors } = await setupPage(browser);
   try {
+    // Cover the optional video-recording API being absent even on engines that normally expose it.
+    if (browserName === 'chromium' && game.format === 'pbp') {
+      await page.addInitScript(() => { delete window.MediaRecorder; });
+    }
     const ranges = [];
     const cores = [];
     page.on('response', response => {
@@ -105,6 +109,8 @@ async function checkDisc(browser, game) {
         error: instance.textElem?.innerText,
         core: instance.getCore(),
         threads: instance.config.threads,
+        recordingAvailable: typeof globalThis.MediaRecorder?.isTypeSupported === 'function',
+        recordingFormat: instance.capture.video.format,
         methods: [typeof fs.allocate, typeof fs.ftruncate],
         size: instance.fileName ? fs.stat(instance.fileName).size : null
       };
@@ -113,6 +119,8 @@ async function checkDisc(browser, game) {
     assert.deepEqual(runtime.methods, ['undefined', 'function']);
     assert.equal(runtime.core, 'pcsx_rearmed');
     assert.equal(runtime.threads, false);
+    if (browserName === 'chromium' && game.format === 'pbp') assert.equal(runtime.recordingAvailable, false);
+    assert.ok(runtime.recordingFormat, 'unavailable video recording must not corrupt settings');
     assert.equal(runtime.size, game.rom.length);
     assert.ok(cores.some(item => item.ok()), 'real PCSX-ReARMed WASM package must be loaded');
     assert.ok(ranges.some(item => item.request().method() === 'HEAD'));
