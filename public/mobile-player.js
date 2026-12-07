@@ -22,6 +22,11 @@
     const message = document.createElement('span');
     message.setAttribute('role', 'status');
     prompt.append(button, message);
+    // The pinned core tries to resume audio on document touchstart without
+    // handling rejection. Keep prompt gestures here for the explicit resume.
+    for (const event of ['touchstart', 'mousedown', 'keydown']) {
+      prompt.addEventListener(event, gesture => gesture.stopPropagation());
+    }
     this.elements.parent.appendChild(prompt);
 
     const close = () => {
