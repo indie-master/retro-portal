@@ -55,8 +55,16 @@ async function tapControl(locator, name) {
   }
 }
 
-async function resumeAudio(page, button) {
-  await tapControl(button, 'Resume audio');
+async function resumeAudio(page, button, { allowAutomatic = false } = {}) {
+  try {
+    await tapControl(button, 'Resume audio');
+  } catch (error) {
+    if (!allowAutomatic || await button.isVisible() || !await page.evaluate(() =>
+      window.EJS_emulator.Module.AL.currentCtx.audioCtx.state === 'running')) throw error;
+    // At initial boot WebKit can start the AudioContext while Playwright is targeting the prompt.
+    // The Mega Drive suspension test below always exercises the button itself.
+    return;
+  }
   try {
     await button.waitFor({ state: 'hidden', timeout: 5000 });
   } catch (error) {
@@ -162,7 +170,7 @@ async function checkDisc(browser, game) {
     assert.ok(ranges.filter(item => item.status() === 206).length >= 2);
     assert.equal(offset, game.rom.length, 'all disc bytes must arrive in validated 206 responses');
     const resume = page.getByRole('button', { name: 'Продолжить игру' });
-    if (await resume.isVisible()) await resumeAudio(page, resume);
+    if (await resume.isVisible()) await resumeAudio(page, resume, { allowAutomatic: true });
     await checkProgram(page);
     const touch = page.locator('#game .b_cross').first();
     await page.evaluate(() => {
