@@ -3,6 +3,7 @@
   EmulatorJS.prototype.checkStarted = function checkMobileAudio() {
     const audio = this.Module.AL?.currentCtx?.audioCtx;
     if (!audio || !['suspended', 'interrupted'].includes(audio.state)) return;
+    if (this.elements.parent.querySelector('.player-audio-prompt')) return;
 
     const prompt = document.createElement('div');
     prompt.className = 'player-audio-prompt';
@@ -25,7 +26,7 @@
     audio.addEventListener('statechange', onStateChange);
     window.addEventListener('pagehide', close, { once: true });
     this.on('exit', close);
-    button.addEventListener('click', async () => {
+    const resume = async () => {
       try {
         await audio.resume();
         onStateChange();
@@ -33,6 +34,12 @@
       } catch {
         message.textContent = 'Не удалось включить звук. Попробуйте ещё раз.';
       }
+    };
+    button.addEventListener('click', resume);
+    button.addEventListener('touchend', event => {
+      // WebKit can require resuming Web Audio directly within the touch gesture.
+      event.preventDefault();
+      resume();
     });
     onStateChange();
   };

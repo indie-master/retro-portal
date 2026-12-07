@@ -33,15 +33,15 @@ jobs:
           echo "CHROMIUM_EXECUTABLE=$CHROME" >> "$GITHUB_ENV"
 
       - name: Install WebKit and the PS1 fixture tool
+        timeout-minutes: 5
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq mame-tools
           "$RUNNER_TEMP/retro-playwright/node_modules/.bin/playwright" install --with-deps webkit
+          sudo apt-get install -y -qq mame-tools
 
       - name: Verify the runtime installer
         run: ./tests/emulator-installer-smoke.sh
 
-      - name: Verify portal runtime and emulator in Chromium
+      - name: Verify the portal and emulator in Chromium and WebKit
         env:
           RETRO_PORTAL_URL: http://retro.localhost:18091
         run: |

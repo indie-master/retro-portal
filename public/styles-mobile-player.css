@@ -165,7 +165,7 @@
 .player-audio-prompt {
   position: absolute;
   inset: 0;
-  z-index: 20;
+  z-index: 10000;
   display: grid;
   align-content: center;
   justify-items: center;

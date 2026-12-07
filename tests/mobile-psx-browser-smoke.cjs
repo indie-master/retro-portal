@@ -55,6 +55,19 @@ async function tapControl(locator, name) {
   }
 }
 
+async function resumeAudio(page, button) {
+  await tapControl(button, 'Resume audio');
+  try {
+    await button.waitFor({ state: 'hidden', timeout: 5000 });
+  } catch (error) {
+    const state = await page.evaluate(() => ({
+      audio: window.EJS_emulator.Module.AL.currentCtx.audioCtx.state,
+      feedback: document.querySelector('.player-audio-prompt [role=status]')?.textContent
+    }));
+    throw new Error(`Audio prompt remained visible: ${JSON.stringify(state)}`, { cause: error });
+  }
+}
+
 async function checkProgram(page) {
   const canvas = page.locator('#game canvas').first();
   // The homebrew program paints green after the BIOS has handed over execution.
@@ -145,13 +158,9 @@ async function checkDisc(browser, game) {
     assert.ok(ranges.filter(item => item.status() === 206).length >= 2);
     assert.equal(offset, game.rom.length, 'all disc bytes must arrive in validated 206 responses');
     const resume = page.getByRole('button', { name: 'Продолжить игру' });
-    if (await resume.isVisible()) {
-      await tapControl(resume, 'Resume PlayStation audio');
-      await resume.waitFor({ state: 'hidden', timeout: 5000 });
-    }
+    if (await resume.isVisible()) await resumeAudio(page, resume);
     await checkProgram(page);
     const touch = page.locator('#game .b_cross').first();
-    await touch.waitFor({ timeout: 5000 });
     await page.evaluate(() => {
       const manager = window.EJS_emulator.gameManager;
       const simulateInput = manager.simulateInput;
@@ -183,8 +192,7 @@ async function checkPause(browser) {
     const resume = page.getByRole('button', { name: 'Продолжить игру' });
     await resume.waitFor();
     assert.doesNotMatch(await page.locator('#game').innerText(), /undefined|Click to resume Emulator/);
-    await tapControl(resume, 'Resume Mega Drive audio');
-    await resume.waitFor({ state: 'hidden', timeout: 5000 });
+    await resumeAudio(page, resume);
     await page.evaluate(() => window.EJS_emulator.menu.open(true));
     await tapControl(page.locator('.ejs_menu_bar button').filter({ hasText: /^Пауза$/ }).first(), 'Pause Mega Drive');
     assert.equal(await page.evaluate(() => window.EJS_emulator.paused), true);
