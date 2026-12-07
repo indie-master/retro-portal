@@ -190,14 +190,24 @@ async function main() {
     ? { executablePath: process.env.CHROMIUM_EXECUTABLE || undefined, args: ['--disable-dev-shm-usage'] }
     : {});
   try {
-    for (const game of games) await checkDisc(browser, game);
-    await checkPause(browser);
+    for (const game of games) {
+      try {
+        await checkDisc(browser, game);
+      } catch (error) {
+        throw new Error(`${browserName} ${game.format}: ${error.message}`, { cause: error });
+      }
+    }
+    try {
+      await checkPause(browser);
+    } catch (error) {
+      throw new Error(`${browserName} Mega Drive controls: ${error.message}`, { cause: error });
+    }
   } finally {
     await browser.close();
   }
 }
 
 main().catch(error => {
-  console.error(error);
+  console.error('Browser check failed:', error);
   process.exitCode = 1;
 });
