@@ -46,6 +46,15 @@ async function setupPage(browser) {
   return { context, page, errors };
 }
 
+async function tapControl(locator, name) {
+  try {
+    await locator.tap({ timeout: 8000 });
+  } catch (error) {
+    const detail = error.message.split('\n').map(line => line.trim()).filter(Boolean).slice(0, 12).join(' | ');
+    throw new Error(`${name}: ${detail}`, { cause: error });
+  }
+}
+
 async function checkProgram(page) {
   const canvas = page.locator('#game canvas').first();
   // The homebrew program paints green after the BIOS has handed over execution.
@@ -137,13 +146,23 @@ async function checkDisc(browser, game) {
     assert.equal(offset, game.rom.length, 'all disc bytes must arrive in validated 206 responses');
     const resume = page.getByRole('button', { name: 'Продолжить игру' });
     if (await resume.isVisible()) {
-      await resume.tap();
+      await tapControl(resume, 'Resume PlayStation audio');
       await resume.waitFor({ state: 'hidden', timeout: 5000 });
     }
     await checkProgram(page);
     const touch = page.locator('#game .b_cross').first();
     await touch.waitFor({ timeout: 5000 });
-    await touch.tap();
+    await page.evaluate(() => {
+      const manager = window.EJS_emulator.gameManager;
+      const simulateInput = manager.simulateInput;
+      window.testTouchValues = [];
+      manager.simulateInput = function (player, button, value) {
+        if (player === 0 && button === 0) window.testTouchValues.push(value);
+        return simulateInput.call(this, player, button, value);
+      };
+    });
+    await tapControl(touch, 'PlayStation Cross button');
+    await page.waitForFunction(() => window.testTouchValues.includes(1) && window.testTouchValues.includes(0), null, { timeout: 5000 });
     assert.deepEqual(errors, [], errors.join('\n'));
     console.log(`${browserName}: real PCSX-ReARMed streamed and executed ${game.format.toUpperCase()} (${game.rom.length} bytes).`);
   } finally {
@@ -164,14 +183,14 @@ async function checkPause(browser) {
     const resume = page.getByRole('button', { name: 'Продолжить игру' });
     await resume.waitFor();
     assert.doesNotMatch(await page.locator('#game').innerText(), /undefined|Click to resume Emulator/);
-    await resume.tap();
+    await tapControl(resume, 'Resume Mega Drive audio');
     await resume.waitFor({ state: 'hidden', timeout: 5000 });
     await page.evaluate(() => window.EJS_emulator.menu.open(true));
-    await page.locator('.ejs_menu_bar button').filter({ hasText: /^Пауза$/ }).first().tap();
+    await tapControl(page.locator('.ejs_menu_bar button').filter({ hasText: /^Пауза$/ }).first(), 'Pause Mega Drive');
     assert.equal(await page.evaluate(() => window.EJS_emulator.paused), true);
-    await page.locator('.ejs_menu_bar button').filter({ hasText: /^Играть$/ }).first().tap();
+    await tapControl(page.locator('.ejs_menu_bar button').filter({ hasText: /^Играть$/ }).first(), 'Unpause Mega Drive');
     assert.equal(await page.evaluate(() => window.EJS_emulator.paused), false);
-    await page.locator('#fullscreenGame').tap();
+    await tapControl(page.locator('#fullscreenGame'), 'Activate fullscreen');
     await page.waitForFunction(() => document.fullscreenElement ||
       document.webkitFullscreenElement || document.body.classList.contains('player-fullscreen-fallback'));
     assert.deepEqual(errors, [], errors.join('\n'));
