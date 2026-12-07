@@ -33,6 +33,7 @@ jobs:
           for file in backend/*.js public/*.js pages/*.js; do node --check "$file"; done
           node scripts/mobile-player-smoke.mjs
           node scripts/mobile-disc-stream-smoke.mjs
+          node --test tests/library-images.test.mjs
       - name: JSON and catalog
         run: |
           python3 -m json.tool catalog/games.json >/dev/null

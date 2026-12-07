@@ -217,7 +217,11 @@ start_portal() {
 
   python3 "$ROOT_DIR/scripts/repair-runtime-permissions.py"
   info 'Building and starting portal containers...'
-  (cd "$ROOT_DIR" && docker compose up -d --build)
+  (
+    cd "$ROOT_DIR"
+    docker compose up -d --build
+    docker compose up -d --no-deps --force-recreate web
+  )
   local i probe_host="$BIND_ADDR"
   case "$probe_host" in
     0.0.0.0|'') probe_host=127.0.0.1;;

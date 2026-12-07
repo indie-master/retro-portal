@@ -22,6 +22,8 @@ services:
       ROM_ROOT: /roms
       BIOS_ROOT: /bios
       COVER_ROOT: /covers
+      SCREENSHOT_ROOT: /screenshots
+      PUBLIC_ROOT: /public
       ADMIN_TOKEN: "${ADMIN_TOKEN:-}"
       THEGAMESDB_API_KEY: "${THEGAMESDB_API_KEY:-}"
       WIKIPEDIA_METADATA: "${WIKIPEDIA_METADATA:-1}"
@@ -32,6 +34,8 @@ services:
       - ./games/roms:/roms
       - ./games/bios:/bios
       - ./public/covers/library:/covers
+      - ./public/screenshots/library:/screenshots
+      - ./public:/public:ro
     expose:
       - "3000"
 

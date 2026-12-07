@@ -53,3 +53,6 @@ Thumbs.db
 # Python
 __pycache__/
 *.py[cod]
+
+# Operator-approved sources for automated screenshot recovery
+/catalog/image-sources.json

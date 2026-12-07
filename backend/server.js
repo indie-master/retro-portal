@@ -4,6 +4,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
 import { emulatorRuntimeReady, standaloneRuntimeReady } from './emulator-runtime.js';
+import { availableImage, gameImages, IMAGE_TYPES, PLACEHOLDER_COVER, SCREENSHOT_KINDS } from './library-images.js';
 
 const PORT = Number(process.env.PORT || 3000);
 const CATALOG_FILE = process.env.CATALOG_FILE || '/data/runtime-games.json';
@@ -12,6 +13,8 @@ const STATS_FILE = process.env.STATS_FILE || '/data/stats.json';
 const ROM_ROOT = process.env.ROM_ROOT || '/roms';
 const BIOS_ROOT = process.env.BIOS_ROOT || '/bios';
 const COVER_ROOT = process.env.COVER_ROOT || '/covers';
+const SCREENSHOT_ROOT = process.env.SCREENSHOT_ROOT || '/screenshots';
+const METADATA_TEXT_FIELDS = ['title', 'year', 'players', 'description', 'history'];
 const ADMIN_TOKEN = String(process.env.ADMIN_TOKEN || '');
 const THEGAMESDB_API_KEY = String(process.env.THEGAMESDB_API_KEY || '');
 const WIKIPEDIA_METADATA = String(process.env.WIKIPEDIA_METADATA ?? '1') !== '0';
@@ -293,6 +296,7 @@ async function hydrateGame(game) {
   const experimental = engine === 'flycast-wasm' || Boolean(game.experimental);
   const runtimeReady = !experimental && engine === 'emulatorjs' && await emulatorRuntimeReady(game.core);
   const playable = installed && biosInstalled && runtimeReady;
+  const images = await gameImages(game);
   const status = experimental ? 'experimental' : !installed ? 'rom-missing' : !biosInstalled ? 'bios-missing' : !runtimeReady ? 'runtime-missing' : 'ready';
   return {
     id: game.id,
@@ -309,8 +313,7 @@ async function hydrateGame(game) {
     romExpected: safeRelative(game.rom),
     biosExpected: biosFiles.map(safeRelative).filter(Boolean),
     missingBios,
-    cover: typeof game.cover === 'string' ? game.cover : '',
-    screenshots: Array.isArray(game.screenshots) ? game.screenshots.slice(0, 6) : [],
+    ...images,
     year: cleanText(game.year, 20),
     players: cleanText(game.players, 40),
     description: cleanText(game.description, 2500),
@@ -339,7 +342,14 @@ async function hydrateGame(game) {
 }
 
 async function getGames() { return Promise.all((await loadCatalog()).filter((g) => g.enabled !== false).map(hydrateGame)); }
-async function getPublicGames() { return (await getGames()).filter((g) => g.publicVisible); }
+async function getPublicGames() {
+  const games = (await getGames()).filter(game => game.publicVisible);
+  const placeholder = games.some(game => !game.cover)
+    ? await availableImage(PLACEHOLDER_COVER, 'cover') : '';
+  return games.map(({ screenshotStatus, pendingMetadata, ...game }) => ({
+    ...game, cover: game.cover || placeholder
+  }));
+}
 
 function presetMatches(preset, fileName, systemLabel) {
   if (preset.system !== systemLabel) return false;
@@ -372,7 +382,10 @@ async function registerRom(systemKey, relativeRom, originalName, sha256 = '') {
       id, gameId, title, system: system.label, engine: system.engine, core: system.core, controlScheme: system.controlScheme,
       rom: relativeRom, bios: [...system.bios], cover: '', screenshots: [], year: '', players: '1 игрок', description: '', history: '', license: 'user-supplied', tags: [], sort: 5000
     };
-    const item = { ...base, id, gameId, rom: relativeRom, listedWhenMissing: false, autoManaged: true, metadataSource: preset ? 'preset' : (existing?.metadataSource || 'filename') };
+    const item = {
+      ...base, ...existing, id, gameId, rom: relativeRom, listedWhenMissing: false,
+      autoManaged: true, metadataSource: existing?.metadataSource || (preset ? 'preset' : 'filename')
+    };
     if (system.experimental) item.experimental = true;
     if (existing) Object.assign(existing, item); else games.push(item);
     return item;
@@ -533,36 +546,53 @@ function validImageSignature(bytes, contentType) {
   return bytes.length > 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[bytes.length - 2] === 0xff && bytes[bytes.length - 1] === 0xd9;
 }
 
-async function uploadCover(req, gameId) {
+async function uploadLibraryImage(req, gameId, screenshotKind = null) {
+  const imageKind = screenshotKind ? 'screenshot' : 'cover';
+  const automated = req.headers['x-retro-automated-metadata'] === '1';
   const originalName = safeFileName(req.headers['x-file-name']);
   if (!originalName) throw Object.assign(new Error('missing-file-name'), { status: 400 });
-  const existing = (await loadCatalog()).find((game) => game.id === gameId);
-  if (!existing) throw Object.assign(new Error('game-not-found'), { status: 404 });
-
   const rawExt = path.extname(originalName).toLowerCase();
-  const typeByExt = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp' };
-  const contentType = typeByExt[rawExt];
-  if (!contentType) throw Object.assign(new Error('cover-unsupported-format'), { status: 415 });
-
-  const bytes = await readBinaryBody(req, MAX_COVER_BYTES, 'cover-too-large');
-  if (!validImageSignature(bytes, contentType)) throw Object.assign(new Error('cover-invalid'), { status: 415 });
+  const contentType = IMAGE_TYPES[rawExt];
+  if (!contentType) throw Object.assign(new Error(`${imageKind}-unsupported-format`), { status: 415 });
+  const bytes = await readBinaryBody(req, MAX_COVER_BYTES, `${imageKind}-too-large`);
+  if (!validImageSignature(bytes, contentType)) {
+    throw Object.assign(new Error(`${imageKind}-invalid`), { status: 415 });
+  }
 
   const ext = rawExt === '.jpeg' ? '.jpg' : rawExt;
   const digest = crypto.createHash('sha256').update(bytes).digest('hex');
-  const file = `${slugify(gameId)}-${digest.slice(0, 10)}${ext}`;
-  const destination = path.join(COVER_ROOT, file);
-  await fs.mkdir(COVER_ROOT, { recursive: true });
-  await fs.writeFile(destination, bytes, { mode: 0o644 });
-  await fs.chmod(destination, 0o644);
-  const cover = `/covers/library/${file}`;
+  const folder = screenshotKind ? SCREENSHOT_ROOT : COVER_ROOT;
+  const category = screenshotKind ? 'screenshots' : 'covers';
+  const name = screenshotKind ? `auto-${slugify(gameId)}-${screenshotKind}` : slugify(gameId);
+  const file = `${name}-${digest.slice(0, 16)}${ext}`;
+  const image = `/${category}/library/${file}`;
 
-  await mutateCatalog(async (data) => {
-    const game = data.games.find((item) => item.id === gameId);
+  const changed = await mutateCatalog(async (data) => {
+    const game = data.games.find(item => item.id === gameId);
     if (!game) throw Object.assign(new Error('game-not-found'), { status: 404 });
-    game.cover = cover;
-  });
+    if (screenshotKind && (await gameImages(game)).screenshotStatus[screenshotKind]) return false;
+    if (!screenshotKind && automated &&
+        (req.headers['x-retro-if-missing'] === '1' || !game.managedCover) &&
+        await availableImage(game.cover, 'cover')) return false;
 
-  return { cover, bytes: bytes.length, sha256: digest, game: (await getGames()).find((game) => game.id === gameId) };
+    const temporary = path.join(folder, `.image-${crypto.randomUUID()}.tmp`);
+    await fs.mkdir(folder, { recursive: true });
+    try {
+      await fs.writeFile(temporary, bytes, { mode: 0o644, flag: 'wx' });
+      await fs.chmod(temporary, 0o644);
+      await fs.rename(temporary, path.join(folder, file));
+    } finally {
+      await fs.rm(temporary, { force: true });
+    }
+    if (screenshotKind) game.managedScreenshots = { ...game.managedScreenshots, [screenshotKind]: image };
+    else {
+      game.cover = image;
+      game.managedCover = automated;
+    }
+    return true;
+  });
+  const game = (await getGames()).find(item => item.id === gameId);
+  return { [imageKind]: changed ? image : screenshotKind ? null : game?.cover, bytes: bytes.length, sha256: digest, changed, game };
 }
 
 async function downloadCover(rawUrl, gameId) {
@@ -648,7 +678,17 @@ async function approveMetadata(gameId) {
     if (!game) throw Object.assign(new Error('game-not-found'), { status: 404 });
     const p = game.pendingMetadata;
     if (!p) throw Object.assign(new Error('no-pending-metadata'), { status: 409 });
-    for (const key of ['title', 'year', 'players', 'description', 'history', 'cover']) if (p[key] !== undefined) game[key] = p[key];
+    const manual = new Set(Array.isArray(game.manualMetadataFields) ? game.manualMetadataFields : []);
+    for (const key of METADATA_TEXT_FIELDS) {
+      if (p[key] === undefined || p[key] === game[key]) continue;
+      game[key] = p[key];
+      manual.add(key);
+    }
+    if (manual.size) game.manualMetadataFields = [...manual];
+    if (p.cover && await availableImage(p.cover, 'cover') && p.cover !== game.cover) {
+      game.cover = p.cover;
+      game.managedCover = false;
+    }
     game.metadataSource = Array.isArray(p.sources) ? p.sources.join('+').toLowerCase() : 'approved';
     delete game.pendingMetadata;
   });
@@ -664,7 +704,7 @@ async function rejectMetadata(gameId) {
   return (await getGames()).find((game) => game.id === gameId);
 }
 
-async function patchGame(gameId, body) {
+async function patchGame(gameId, body, automated = false) {
   const allowed = {};
   if ('title' in body) allowed.title = cleanText(body.title, 180);
   if ('year' in body) allowed.year = cleanText(body.year, 20);
@@ -677,7 +717,15 @@ async function patchGame(gameId, body) {
   await mutateCatalog(async (data) => {
     const game = data.games.find((item) => item.id === gameId);
     if (!game) throw Object.assign(new Error('game-not-found'), { status: 404 });
-    Object.assign(game, allowed);
+    const manual = new Set(Array.isArray(game.manualMetadataFields) ? game.manualMetadataFields : []);
+    for (const [field, value] of Object.entries(allowed)) {
+      if (METADATA_TEXT_FIELDS.includes(field)) {
+        if (automated && manual.has(field)) continue;
+        if (!automated && game[field] !== value) manual.add(field);
+      }
+      game[field] = value;
+    }
+    if (manual.size) game.manualMetadataFields = [...manual];
   });
   return (await getGames()).find((game) => game.id === gameId);
 }
@@ -756,6 +804,7 @@ const server = http.createServer(async (req, res) => {
             ready: games.filter((game) => game.playable).length,
             missingRom: games.filter((game) => !game.installed).length,
             missingBios: games.filter((game) => game.installed && game.biosRequired && !game.biosInstalled).length,
+            missingImages: games.filter(game => game.installed && (!game.cover || !game.screenshotStatus.snap)).length,
             missingRuntime: games.filter((game) => game.status === 'runtime-missing').length,
             pendingMetadata: games.filter((game) => game.pendingMetadata).length,
             experimental: games.filter((game) => game.experimental).length
@@ -772,7 +821,14 @@ const server = http.createServer(async (req, res) => {
       if (url.pathname === '/api/admin/upload/bios' && req.method === 'POST') return json(res, 201, await uploadBios(req));
       if (url.pathname.startsWith('/api/admin/upload/cover/') && req.method === 'POST') {
         const id = decodeURIComponent(url.pathname.slice('/api/admin/upload/cover/'.length));
-        return json(res, 201, await uploadCover(req, id));
+        return json(res, 201, await uploadLibraryImage(req, id));
+      }
+      if (url.pathname.startsWith('/api/admin/upload/screenshot/') && req.method === 'POST') {
+        const [id, kind, extra] = url.pathname.slice('/api/admin/upload/screenshot/'.length).split('/');
+        if (extra !== undefined || !SCREENSHOT_KINDS.includes(kind)) {
+          return json(res, 400, { error: 'invalid-screenshot-kind' });
+        }
+        return json(res, 201, await uploadLibraryImage(req, decodeURIComponent(id), kind));
       }
       if (url.pathname.startsWith('/api/admin/metadata/propose/') && req.method === 'POST') {
         const id = decodeURIComponent(url.pathname.slice('/api/admin/metadata/propose/'.length));
@@ -788,7 +844,7 @@ const server = http.createServer(async (req, res) => {
       }
       if (url.pathname.startsWith('/api/admin/games/') && req.method === 'PATCH') {
         const id = decodeURIComponent(url.pathname.slice('/api/admin/games/'.length));
-        return json(res, 200, { game: await patchGame(id, await readJsonBody(req)) });
+        return json(res, 200, { game: await patchGame(id, await readJsonBody(req), req.headers['x-retro-automated-metadata'] === '1') });
       }
       return json(res, 404, { error: 'admin-route-not-found' });
     }

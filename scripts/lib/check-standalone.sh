@@ -1,3 +1,5 @@
+#!/usr/bin/env bash
+
 standalone_ready() {
   curl -fsS --max-time 10 "$1/readyz" 2>/dev/null |
     jq -e '.ok == true and .runtimeReady == true' >/dev/null

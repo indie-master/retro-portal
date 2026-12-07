@@ -11,7 +11,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 PRIVATE_STATE = (
     "admin-token", "runtime-games.json", "stats.json", "activity.json",
-    "metadata-proposals.json",
+    "metadata-proposals.json", "image-sources.json",
 )
 
 

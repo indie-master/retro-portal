@@ -10,4 +10,6 @@ The owner reported that yacht-91 served ROMs with HTTP 206 while the EmulatorJS 
 
 Local validation covered a verified clean EmulatorJS install, missing and corrupt files, failed and invalid downloads, an idempotent install, and recovery. An isolated Compose install preserved configuration, catalog, generated token and uploaded ROM/BIOS through repair and update. A custom token worked for both backend and metadata. Chromium ran both published Mega Drive homebrew ROMs through Library Manager, with a successful emulator start event, working canvas, HTTP Range and cross-origin isolation.
 
+Image regression coverage verifies that stale preset paths are omitted, a local placeholder renders in Chromium, approved gameplay and title assets can be restored through the worker, and manual files survive. The image provider response is controlled in the automated test. No production image permissions or source approvals were inferred.
+
 Hosted CI and owner review are part of the maintenance acceptance checkpoint. Production rollout requires separate owner approval.
