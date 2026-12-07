@@ -16,6 +16,7 @@ cluster/nodes.conf
 # Runtime emulator data
 emulatorjs/data/
 emulatorjs/VERSION
+/.emulatorjs-install.*/
 flycast-wasm/*
 !flycast-wasm/.gitkeep
 
@@ -52,3 +53,6 @@ Thumbs.db
 # Python
 __pycache__/
 *.py[cod]
+
+# Operator-approved sources for automated screenshot recovery
+/catalog/image-sources.json

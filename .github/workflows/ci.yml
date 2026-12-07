@@ -33,6 +33,7 @@ jobs:
           for file in backend/*.js public/*.js pages/*.js; do node --check "$file"; done
           node scripts/mobile-player-smoke.mjs
           node scripts/mobile-disc-stream-smoke.mjs
+          node --test tests/library-images.test.mjs
       - name: JSON and catalog
         run: |
           python3 -m json.tool catalog/games.json >/dev/null
@@ -123,13 +124,15 @@ jobs:
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18089/admin.html)" = "404"
           docker inspect retro-portal-edge-edge-1 --format '{{.Config.User}} {{.HostConfig.ReadonlyRootfs}} {{json .HostConfig.CapDrop}}' | tee /tmp/edge-inspect.txt
           grep -q '^nginx true' /tmp/edge-inspect.txt
+      - name: Runtime permission regression tests
+        run: sudo python3 -B tests/test_runtime_permissions.py
       - name: Runtime library manager integration
         run: |
           cat >.env <<EOF
           PORT=18088
           BIND_ADDR=127.0.0.1
-          PUID=$(id -u)
-          PGID=$(id -g)
+          PUID=12345
+          PGID=12346
           ADMIN_TOKEN=
           THEGAMESDB_API_KEY=
           WIKIPEDIA_METADATA=0
@@ -138,6 +141,7 @@ jobs:
           ALLOW_ZIP_ROMS=0
           MAX_UPLOAD_BYTES=2147483648
           EOF
+          sudo python3 scripts/repair-runtime-permissions.py
           docker compose up -d --build
           trap 'docker compose logs --tail=220 || true; docker compose down -v || true' EXIT
           for i in $(seq 1 50); do
@@ -145,8 +149,8 @@ jobs:
             sleep 1
           done
           curl -fsS http://127.0.0.1:18088/healthz >/dev/null
-          test -s catalog/admin-token
-          TOKEN="$(cat catalog/admin-token)"
+          sudo test -s catalog/admin-token
+          TOKEN="$(sudo cat catalog/admin-token)"
           test "${#TOKEN}" -ge 32
           docker compose ps --status running metadata | grep -q metadata
           docker compose logs metadata | grep -q 'AUTO_METADATA=0'
@@ -187,6 +191,42 @@ jobs:
           test "$(stat -c '%a' "public/covers/library/$COVER_FILE")" = "644"
           curl -fsS "http://127.0.0.1:18088$COVER_URL" >/dev/null
 
+          printf 'Synthetic BIOS upload fixture\n' > /tmp/ci-bios.bin
+          curl -fsS \
+            -H "Authorization: Bearer $TOKEN" \
+            -H 'X-File-Name: ci-bios.bin' -H 'X-System: ps1' -H 'X-Bios-Name: ci-bios.bin' \
+            --data-binary @/tmp/ci-bios.bin \
+            http://127.0.0.1:18088/api/admin/upload/bios | jq -e '.recognized'
+          cmp /tmp/ci-bios.bin <(curl -fsS http://127.0.0.1:18088/bios/ps1/ci-bios.bin)
+
+          docker compose stop
+          TOKEN_SHA="$(sudo sha256sum catalog/admin-token)"
+          CATALOG_SHA="$(sudo sha256sum catalog/runtime-games.json)"
+          sudo chown -R root:root catalog games/roms/megadrive games/bios/ps1 public/covers/library
+          sudo chmod 0700 catalog games/roms/megadrive games/bios/ps1 public/covers/library
+          sudo chmod 0600 "games/roms/megadrive/$STORED_ROM" games/bios/ps1/ci-bios.bin
+          sudo python3 scripts/repair-runtime-permissions.py
+          sudo python3 scripts/repair-runtime-permissions.py
+          test "$(sudo stat -c '%u:%g %a' catalog/admin-token)" = '12345:12346 600'
+          docker compose up -d
+          curl -fsS --retry 20 --retry-all-errors --retry-delay 1 http://127.0.0.1:18088/healthz >/dev/null
+          source scripts/lib/check-standalone.sh
+          check_standalone_admin docker compose
+          test "$(sudo sha256sum catalog/admin-token)" = "$TOKEN_SHA"
+          test "$(sudo sha256sum catalog/runtime-games.json)" = "$CATALOG_SHA"
+          curl -fsS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:18088/api/admin/status >/dev/null
+          cmp /tmp/ci-bios.bin <(curl -fsS http://127.0.0.1:18088/bios/ps1/ci-bios.bin)
+
+          sudo install -d -m 0700 games/roms/megadrive/sftp-import/nested
+          sudo install -m 0600 games/roms/pong.bin games/roms/megadrive/sftp-import/nested/sftp-pong.gen
+          sudo python3 scripts/repair-runtime-permissions.py
+          NESTED_ID="$(curl -fsS -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:18088/api/admin/scan | jq -er '
+            .imported[] | select(.rom == "megadrive/sftp-import/nested/sftp-pong.gen").id
+          ')"
+          curl -fsS -X DELETE -H "Authorization: Bearer $TOKEN" \
+            "http://127.0.0.1:18088/api/admin/library/$NESTED_ID?purge=1" | jq -e             '.removed | index("rom:megadrive/sftp-import/nested/sftp-pong.gen") != null'
+          test ! -e games/roms/megadrive/sftp-import/nested/sftp-pong.gen
+
           curl -fsS -H 'X-Real-IP: 203.0.113.77' http://127.0.0.1:18088/api/status >/dev/null
           sleep 1
           docker compose logs web > /tmp/web.log
@@ -207,7 +247,8 @@ jobs:
           assert 'systems' in status and 'summary' in status and 'security' in status
           assert activity.get('real') is True
           assert isinstance(activity.get('popular7d'), list)
-          assert rom['game']['playable'] is True
+          assert rom['game']['playable'] is False
+          assert rom['game']['status'] == 'runtime-missing'
           assert rom['game']['romBytes'] == len(b'CI Mega Drive ROM fixture\n')
           assert rom['game']['romFormat'] == 'gen'
           assert cover['game']['cover'] == cover['cover']

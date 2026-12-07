@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { approvedScreenshotUrls, readImageBytes, retryDelay } from './screenshot-sources.js';
 
 const BACKEND_URL = String(process.env.BACKEND_URL || 'http://backend:3000').replace(/\/$/, '');
 const ADMIN_TOKEN = String(process.env.ADMIN_TOKEN || '');
@@ -12,6 +13,10 @@ const WIKIPEDIA_METADATA = String(process.env.WIKIPEDIA_METADATA ?? '1') !== '0'
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const UA = 'RetroPortal/0.10 metadata-worker';
 const retryAfter = new Map();
+const imageRetryAfter = new Map();
+const hostRetryAfter = new Map();
+const IMAGE_SOURCES_FILE = process.env.IMAGE_SOURCES_FILE || '/data/image-sources.json';
+let nextImageRequest = 0;
 
 const SYSTEM_META = {
   'Mega Drive': { tgdb: 'Sega Genesis', wiki: 'Sega Genesis Mega Drive', libretro: 'Sega_-_Mega_Drive_-_Genesis' },
@@ -223,16 +228,8 @@ async function libretroCover(game) {
   for (const candidate of [...new Set(candidates)]) {
     const encoded = candidate.split('/').map(encodeURIComponent).join('/');
     const url = `https://raw.githubusercontent.com/libretro-thumbnails/${repo}/master/Named_Boxarts/${encoded}.png`;
-    try {
-      const response = await fetchTimed(url, {}, 6000);
-      if (!response.ok) continue;
-      const length = Number(response.headers.get('content-length') || 0);
-      if (length && length > MAX_IMAGE_BYTES) continue;
-      const bytes = Buffer.from(await response.arrayBuffer());
-      if (!bytes.length || bytes.length > MAX_IMAGE_BYTES) continue;
-      if (!(bytes.length > 8 && bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])))) continue;
-      return { bytes, fileName: 'auto-cover.png' };
-    } catch {}
+    const image = await downloadImage(url);
+    if (image) return image;
   }
   return null;
 }
@@ -248,31 +245,119 @@ function allowedImageHost(raw) {
   }
 }
 
-async function downloadImage(url) {
-  if (!url || !allowedImageHost(url)) return null;
-  const response = await fetchTimed(url, {}, 8000);
-  if (!response.ok) return null;
-  const length = Number(response.headers.get('content-length') || 0);
-  if (length && length > MAX_IMAGE_BYTES) return null;
-  const type = String(response.headers.get('content-type') || '').toLowerCase();
-  if (!/^image\/(png|jpeg|webp)/.test(type)) return null;
-  const bytes = Buffer.from(await response.arrayBuffer());
-  if (!bytes.length || bytes.length > MAX_IMAGE_BYTES) return null;
-  const ext = type.includes('png') ? 'png' : type.includes('webp') ? 'webp' : 'jpg';
-  return { bytes, fileName: `auto-cover.${ext}` };
+function skipImageUntil(url, deadline) {
+  imageRetryAfter.delete(url);
+  imageRetryAfter.set(url, deadline);
+  if (imageRetryAfter.size > 2048) imageRetryAfter.delete(imageRetryAfter.keys().next().value);
 }
 
-async function uploadCover(gameId, image) {
-  if (!image?.bytes?.length) return false;
-  const token = await readToken();
-  if (!token) return false;
-  const response = await fetchTimed(`${BACKEND_URL}/api/admin/upload/cover/${encodeURIComponent(gameId)}`, {
+async function downloadImage(url) {
+  if (!url || !allowedImageHost(url)) return null;
+  const host = new URL(url).hostname;
+  const now = Date.now();
+  if ((imageRetryAfter.get(url) || 0) > now || (hostRetryAfter.get(host) || 0) > now) return null;
+  if (nextImageRequest > now) await sleep(nextImageRequest - now);
+  nextImageRequest = Date.now() + 1000;
+  try {
+    const response = await fetchTimed(url, {}, 8000);
+    const type = (response.headers.get('content-type') || '').toLowerCase();
+    // Libretro's raw GitHub endpoint can use application/octet-stream for PNG.
+    const rawPng = host === 'raw.githubusercontent.com' && url.endsWith('.png');
+    const format = /^image\/(png|jpeg|webp)(?:;|$)/.exec(type)?.[1] ||
+      (rawPng && type === 'application/octet-stream' ? 'png' : '');
+    if (response.ok && format) {
+      const bytes = await readImageBytes(response, MAX_IMAGE_BYTES);
+      if (bytes) {
+        imageRetryAfter.delete(url);
+        return { bytes, fileName: `download.${format === 'jpeg' ? 'jpg' : format}` };
+      }
+    } else {
+      await response.body?.cancel();
+    }
+    if (response.status === 429 || (response.status === 503 && response.headers.has('retry-after'))) {
+      hostRetryAfter.set(host, now + retryDelay(response.headers.get('retry-after'), now));
+    }
+    skipImageUntil(url, now + ([404, 410].includes(response.status) ? 12 * 3600_000 : 15 * 60_000));
+  } catch {
+    skipImageUntil(url, now + 15 * 60_000);
+  }
+  return null;
+}
+
+async function uploadImage(gameId, image, screenshotKind = null, overwrite = false) {
+  const id = encodeURIComponent(gameId);
+  const target = screenshotKind ? `screenshot/${id}/${screenshotKind}` : `cover/${id}`;
+  const result = await admin(`/api/admin/upload/${target}`, {
     method: 'POST',
-    headers: { Authorization: `Bearer ${token}`, 'X-File-Name': encodeURIComponent(image.fileName || 'auto-cover.png') },
+    headers: {
+      'X-File-Name': encodeURIComponent(image.fileName),
+      'X-Retro-If-Missing': overwrite ? '0' : '1',
+      'X-Retro-Automated-Metadata': '1'
+    },
     body: image.bytes
-  }, 15000);
-  if (!response.ok) throw new Error(`cover upload HTTP ${response.status}: ${(await response.text()).slice(0, 160)}`);
-  return true;
+  });
+  return result.changed === true;
+}
+
+async function loadImageSources() {
+  try {
+    const sources = JSON.parse(await fs.readFile(IMAGE_SOURCES_FILE, 'utf8'));
+    if (!sources || typeof sources !== 'object' || Array.isArray(sources)) {
+      throw new Error('Expected an object keyed by game ID.');
+    }
+    return sources;
+  } catch (error) {
+    if (error.code === 'ENOENT') return {};
+    throw error;
+  }
+}
+
+async function repairScreenshots(games, limit) {
+  const sources = await loadImageSources();
+  let attempted = 0;
+  let restored = 0;
+  for (const game of games) {
+    if (!game.installed || !Object.hasOwn(sources, game.id)) continue;
+    const urls = approvedScreenshotUrls(sources[game.id], SYSTEM_META[game.system]?.libretro);
+    const missing = Object.entries(urls).filter(([kind, url]) =>
+      !game.screenshotStatus?.[kind] && (imageRetryAfter.get(url) || 0) <= Date.now() &&
+      (hostRetryAfter.get(new URL(url).hostname) || 0) <= Date.now());
+    if (!missing.length) continue;
+    if (++attempted > limit) break;
+    for (const [kind, url] of missing) {
+      try {
+        const image = await downloadImage(url);
+        if (image && await uploadImage(game.id, image, kind)) restored += 1;
+      } catch (error) {
+        skipImageUntil(url, Date.now() + 15 * 60_000);
+        console.warn(`[metadata] screenshot ${game.id} (${kind}): ${error.message}`);
+      }
+    }
+  }
+  if (restored) console.log(`[metadata] restored ${restored} screenshot(s) or title screen(s)`);
+  return restored;
+}
+
+async function findCover(game, tgdb, wiki) {
+  let image = await downloadImage(tgdb?.coverUrl);
+  if (!image) image = await libretroCover(game);
+  if (!image) image = await downloadImage(wiki?.coverUrl);
+  return image;
+}
+
+async function repairImagesOnce() {
+  const { games = [] } = await admin('/api/admin/games');
+  const screenshots = await repairScreenshots(games, Infinity);
+  let covers = 0;
+  for (const game of games.filter(game => game.installed && !game.demo && !game.cover)) {
+    try {
+      const image = await findCover(game, await fromTheGamesDB(game), await fromWikipedia(game));
+      if (image && await uploadImage(game.id, image)) covers += 1;
+    } catch (error) {
+      console.warn(`[metadata] cover ${game.id}: ${error.message}`);
+    }
+  }
+  console.log(`[metadata] image recovery complete: ${covers} cover(s), ${screenshots} screenshot(s) or title screen(s)`);
 }
 
 async function patchGame(game, metadata) {
@@ -285,7 +370,7 @@ async function patchGame(game, metadata) {
   if (metadata.history && (AUTO_METADATA_OVERWRITE || !game.history)) body.history = metadata.history;
   if (!Object.keys(body).length) return false;
   await admin(`/api/admin/games/${encodeURIComponent(game.id)}`, {
-    method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+    method: 'PATCH', headers: { 'Content-Type': 'application/json', 'X-Retro-Automated-Metadata': '1' }, body: JSON.stringify(body)
   });
   return true;
 }
@@ -310,10 +395,8 @@ async function enrich(game) {
   let changed = false;
   if (needsText && metadata.confidence >= 75) changed = await patchGame(game, metadata) || changed;
   if (needsCover) {
-    let image = tgdb?.coverUrl ? await downloadImage(tgdb.coverUrl).catch(() => null) : null;
-    if (!image) image = await libretroCover(game).catch(() => null);
-    if (!image && wiki?.coverUrl) image = await downloadImage(wiki.coverUrl).catch(() => null);
-    if (image) { await uploadCover(game.id, image); changed = true; }
+    const image = await findCover(game, tgdb, wiki);
+    if (image) changed = await uploadImage(game.id, image, null, AUTO_METADATA_OVERWRITE) || changed;
   }
 
   if (changed) {
@@ -327,6 +410,11 @@ async function enrich(game) {
 async function cycle() {
   if (!AUTO_METADATA) return;
   const { games = [] } = await admin('/api/admin/games');
+  try {
+    await repairScreenshots(games, AUTO_METADATA_BATCH);
+  } catch (error) {
+    console.warn(`[metadata] screenshot recovery: ${error.message}`);
+  }
   const now = Date.now();
   const targets = games
     .filter((game) => game.installed && !game.demo)
@@ -347,6 +435,10 @@ async function cycle() {
 }
 
 async function main() {
+  if (process.argv.includes('--repair-images')) {
+    await repairImagesOnce();
+    return;
+  }
   if (!AUTO_METADATA) {
     console.log('[metadata] AUTO_METADATA=0; worker disabled.');
     setInterval(() => {}, 24 * 3600_000);
