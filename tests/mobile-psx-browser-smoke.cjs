@@ -85,8 +85,18 @@ async function checkDisc(browser, game) {
     assert.equal(headers['cross-origin-embedder-policy'], 'require-corp');
     assert.equal(headers['cross-origin-resource-policy'], 'same-origin');
     assert.equal(await page.evaluate(() => crossOriginIsolated), true);
-    await page.waitForFunction(() => window.EJS_emulator?.started === true ||
-      window.EJS_emulator?.failedToStart === true, null, { timeout: 45_000 });
+    try {
+      await page.waitForFunction(() => window.EJS_emulator?.started === true ||
+        window.EJS_emulator?.failedToStart === true, null, { timeout: 45_000 });
+    } catch (error) {
+      const details = await page.evaluate(() => ({
+        player: document.querySelector('#game')?.innerText.slice(0, 200),
+        notice: document.querySelector('#playerNotice')?.textContent,
+        system: document.querySelector('#gameSystem')?.textContent,
+        module: Boolean(window.EJS_emulator?.Module)
+      }));
+      throw new Error(`${browserName} ${game.format} startup: ${JSON.stringify(details)}; ${errors.join(', ')}`, { cause: error });
+    }
     const runtime = await page.evaluate(() => {
       const instance = window.EJS_emulator;
       const fs = instance.gameManager.FS;

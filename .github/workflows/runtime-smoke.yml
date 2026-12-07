@@ -45,7 +45,21 @@ jobs:
         env:
           RETRO_PORTAL_URL: http://retro.localhost:18091
         run: |
+          printf '127.0.0.1 retro.localhost\n' | sudo tee -a /etc/hosts >/dev/null
           ./scripts/install-emulatorjs.sh 4.2.3
+
+          check() {
+            local name="$1" log="$RUNNER_TEMP/retro-browser-check.log"
+            shift
+            if ! "$@" >"$log" 2>&1; then
+              cat "$log"
+              detail="$(awk '/Error|assert|failed|not found|Diagnostic/ { print; if (++n == 3) exit }' "$log" | cut -c1-350 | paste -sd ' ' -)"
+              detail="${detail//%/%25}"
+              echo "::error title=$name::${detail:-Check the job output.}"
+              return 1
+            fi
+            cat "$log"
+          }
 
           cat >.env <<EOF
           PORT=18091
@@ -71,12 +85,12 @@ jobs:
           curl -fsS http://127.0.0.1:18091/healthz >/dev/null
           curl -fsS http://127.0.0.1:18091/readyz | jq -e '.runtimeReady'
           export NODE_PATH="$RUNNER_TEMP/retro-playwright/node_modules"
-          node tests/emulator-browser-smoke.cjs
-          node tests/library-image-smoke.cjs
+          check emulator-browser node tests/emulator-browser-smoke.cjs
+          check library-images node tests/library-image-smoke.cjs
           export PSX_FIXTURES="$RUNNER_TEMP/retro-psx-fixtures"
-          python3 tests/create-psx-fixtures.py "$PSX_FIXTURES"
-          node tests/mobile-psx-browser-smoke.cjs chromium
-          node tests/mobile-psx-browser-smoke.cjs webkit
+          check psx-fixtures python3 tests/create-psx-fixtures.py "$PSX_FIXTURES"
+          check psx-chromium node tests/mobile-psx-browser-smoke.cjs chromium
+          check psx-webkit node tests/mobile-psx-browser-smoke.cjs webkit
           curl -fsS http://127.0.0.1:18091/emulatorjs-mobile-loader.js | grep -q 'mobileDiscStream'
           curl -fsS http://127.0.0.1:18091/mobile-disc-stream.js | grep -q 'CHUNK_BYTES'
 
@@ -127,5 +141,5 @@ jobs:
           fi
       - name: Test pinned deployment and rollback as root
         env:
-          RETRO_PILOT_UPGRADE_SHA: ${{ github.event.pull_request.number == 31 && github.event.pull_request.head.sha || '' }}
+          RETRO_PILOT_UPGRADE_SHA: ${{ github.event.pull_request.number == 31 && github.event.pull_request.head.sha || (github.event_name == 'workflow_dispatch' && github.ref_name == 'maintenance/v0.11.3-runtime-permissions' && github.sha) || '' }}
         run: sudo --preserve-env=RETRO_PILOT_UPGRADE_SHA bash tests/pilot-standalone-smoke.sh
