@@ -131,6 +131,8 @@ async function checkDisc(browser, game) {
         error: instance.textElem?.innerText,
         core: instance.getCore(),
         threads: instance.config.threads,
+        touch: instance.hasTouchScreen,
+        virtualGamepad: instance.getSettingValue('virtual-gamepad'),
         recordingAvailable: typeof globalThis.MediaRecorder?.isTypeSupported === 'function',
         recordingFormat: instance.capture.video.format,
         methods: [typeof fs.allocate, typeof fs.ftruncate],
@@ -141,6 +143,8 @@ async function checkDisc(browser, game) {
     assert.deepEqual(runtime.methods, ['undefined', 'function']);
     assert.equal(runtime.core, 'pcsx_rearmed');
     assert.equal(runtime.threads, false);
+    assert.equal(runtime.touch, true);
+    assert.equal(runtime.virtualGamepad, 'enabled');
     if (browserName === 'chromium' && game.format === 'pbp') assert.equal(runtime.recordingAvailable, false);
     assert.ok(runtime.recordingFormat, 'unavailable video recording must not corrupt settings');
     assert.equal(runtime.size, game.rom.length);

@@ -1,5 +1,14 @@
-/* Replace the 4.2.3 iOS audio prompt, leaving the emulator pause controls intact. */
+/* Apply Retro Portal's touch detection and replace the 4.2.3 iOS audio prompt. */
 (() => {
+  const bindListeners = EmulatorJS.prototype.bindListeners;
+  EmulatorJS.prototype.bindListeners = function bindMobileListeners() {
+    // This adapter is loaded only after the portal detects touch. 4.2.3 can
+    // overlook a coarse pointer when PointerEvent and maxTouchPoints exist.
+    this.hasTouchScreen = true;
+    this.config.defaultOptions = { 'virtual-gamepad': 'enabled', ...this.config.defaultOptions };
+    return bindListeners.call(this);
+  };
+
   EmulatorJS.prototype.checkStarted = function checkMobileAudio() {
     const audio = this.Module.AL?.currentCtx?.audioCtx;
     if (!audio || !['suspended', 'interrupted'].includes(audio.state)) return;
