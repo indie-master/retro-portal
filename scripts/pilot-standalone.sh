@@ -422,19 +422,26 @@ verify_data
 printf '%s\n' snapshot-verified > "$record/state"
 phase=deploying
 
-git_at -c submodule.recurse=false switch --detach "$CANDIDATE"
+# Keep the snapshot private while creating Git-tracked public files readable by Nginx.
+(umask 022; git_at -c submodule.recurse=false switch --detach "$CANDIDATE")
 if [[ "$action" == deploy ]]; then
   if [[ -e "$root/emulatorjs/data" ]]; then mv -T -- "$root/emulatorjs/data" "$record/previous-runtime"; fi
   mv -T -- "$staged/emulatorjs/data" "$root/emulatorjs/data"
   install -m 0644 "$staged/emulatorjs/VERSION" "$root/emulatorjs/VERSION"
   cat "$record/pilot-images.yml" > "$root/docker-compose.override.yml"
+  (export COMPOSE_PROJECT_NAME="$project"; cd "$root"; python3 scripts/repair-runtime-permissions.py)
 fi
-export COMPOSE_PROJECT_NAME="$project"
-(cd "$root" && python3 scripts/repair-runtime-permissions.py)
-unset COMPOSE_PROJECT_NAME
 compose up -d --force-recreate --no-build --pull never
 wait_http ready || die 'Candidate failed /readyz.'
 wait_auth $'200\n200' || die 'Candidate failed admin authorization.'
+if [[ "$action" == upgrade ]]; then
+  for asset in game.js emulatorjs-mobile-loader.js mobile-disc-stream.js mobile-player.js styles-mobile-player.css; do
+    served_hash="$(curl -fsS --max-time 10 "$url/$asset" | sha256sum | cut -d ' ' -f1)" ||
+      die "Nginx failed to serve candidate asset $asset."
+    [[ "$served_hash" == "$(sha256sum "$root/public/$asset" | cut -d ' ' -f1)" ]] ||
+      die "Nginx returned unexpected content for candidate asset $asset."
+  done
+fi
 cmp -s "$record/candidate-image-ids" <(image_ids) || die 'Unexpected running image IDs.'
 verify_data
 printf '%s\n' active > "$record/state"

@@ -148,6 +148,15 @@ record="$(find "$STAGE/.portal-fixture-rp00-pilot" -name state -exec grep -lx ac
 record="$(dirname "$record")"
 if [[ -n "${RETRO_PILOT_UPGRADE_SHA:-}" && "$RETRO_PILOT_UPGRADE_SHA" != "$CANDIDATE" ]]; then
   upgrade_sha="$RETRO_PILOT_UPGRADE_SHA"
+  active_paths=(.env catalog/admin-token games/roms/megadrive/pilot/nested games/roms/megadrive/pilot/nested/fixture.gen
+    games/bios/ps1/pilot.bin public/covers/library/pilot.png public/screenshots/library/pilot.png)
+  (
+    cd "$RETRO_PILOT_ROOT"
+    # Model ownership left by an SFTP import into the already active pilot.
+    if ((EUID == 0)); then chown 12347:12346 games/roms/megadrive/pilot/nested/fixture.gen; fi
+    chmod 2755 games/roms/megadrive/pilot/nested
+    stat -c '%u:%g %a %n' "${active_paths[@]}"
+  ) > "$STAGE/active-modes"
   bash ./pilot.sh upgrade "$upgrade_sha" "$record"
   verify_active() {
     local expected="$1"
@@ -156,7 +165,11 @@ if [[ -n "${RETRO_PILOT_UPGRADE_SHA:-}" && "$RETRO_PILOT_UPGRADE_SHA" != "$CANDI
     for service in backend metadata web; do
       docker inspect --format '{{.Image}}' "$(compose ps -q "$service")"
     done | diff -u "$record/candidate-image-ids" -
-    (cd "$RETRO_PILOT_ROOT" && sha256sum --quiet -c "$STAGE/user-data")
+    (
+      cd "$RETRO_PILOT_ROOT"
+      sha256sum --quiet -c "$STAGE/user-data"
+      diff -u "$STAGE/active-modes" <(stat -c '%u:%g %a %n' "${active_paths[@]}")
+    )
   }
   verify_active "$upgrade_sha"
   upgraded="$(find "$STAGE/.portal-fixture-rp00-pilot" -name candidate-sha -exec grep -lx "$upgrade_sha" {} +)"
