@@ -87,12 +87,12 @@ async function checkDisc(browser, game) {
     assert.equal(await page.evaluate(() => crossOriginIsolated), true);
     try {
       await page.waitForFunction(() => window.EJS_emulator?.started === true ||
-        window.EJS_emulator?.failedToStart === true, null, { timeout: 45_000 });
+        window.EJS_emulator?.failedToStart === true ||
+        document.querySelector('#game .ejs_error_text'), null, { timeout: 45_000 });
     } catch (error) {
       const details = await page.evaluate(() => ({
-        player: document.querySelector('#game')?.innerText.slice(0, 200),
+        text: window.EJS_emulator?.textElem?.innerText,
         notice: document.querySelector('#playerNotice')?.textContent,
-        system: document.querySelector('#gameSystem')?.textContent,
         module: Boolean(window.EJS_emulator?.Module)
       }));
       throw new Error(`${browserName} ${game.format} startup: ${JSON.stringify(details)}; ${errors.join(', ')}`, { cause: error });
@@ -109,8 +109,8 @@ async function checkDisc(browser, game) {
         size: instance.fileName ? fs.stat(instance.fileName).size : null
       };
     });
+    assert.equal(runtime.started, true, `${browserName} ${game.format}: ${runtime.error}; ${errors.join(', ')}`);
     assert.deepEqual(runtime.methods, ['undefined', 'function']);
-    assert.equal(runtime.started, true, runtime.error);
     assert.equal(runtime.core, 'pcsx_rearmed');
     assert.equal(runtime.threads, false);
     assert.equal(runtime.size, game.rom.length);

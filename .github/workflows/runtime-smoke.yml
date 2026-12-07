@@ -53,7 +53,7 @@ jobs:
             shift
             if ! "$@" >"$log" 2>&1; then
               cat "$log"
-              detail="$(awk '/Error|assert|failed|not found|Diagnostic/ { print; if (++n == 3) exit }' "$log" | cut -c1-350 | paste -sd ' ' -)"
+              detail="$(awk '/Error|assert|failed|not found|Diagnostic/ { print; if (++n == 3) exit }' "$log" | cut -c1-750 | paste -sd ' ' -)"
               detail="${detail//%/%25}"
               echo "::error title=$name::${detail:-Check the job output.}"
               return 1
