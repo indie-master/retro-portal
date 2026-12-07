@@ -47,16 +47,19 @@ compose() {
 git_at() { git -C "$root" "$@"; }
 
 wait_http() {
-  local mode="$1" attempt
+  local mode="$1" attempt code='' endpoint=healthz
+  if [[ "$mode" == ready ]]; then endpoint=readyz; fi
   for ((attempt=0; attempt<20; attempt++)); do
     if [[ "$mode" == ready ]]; then
       if curl -fsS --max-time 4 "$url/readyz" 2>/dev/null |
         jq -e '.ok == true and .runtimeReady == true' >/dev/null; then return; fi
-    elif [[ "$(curl -sS --max-time 4 -o /dev/null -w '%{http_code}' "$url/healthz" 2>/dev/null)" == 204 ]]; then
-      return
+    else
+      code="$(curl -sS --max-time 4 -o /dev/null -w '%{http_code}' "$url/healthz" 2>/dev/null)" || code='connection failure'
+      if [[ "$code" == 204 ]]; then return 0; fi
     fi
     sleep 1
   done
+  printf 'RP-00 pilot: %s did not become ready (%s).\n' "$endpoint" "${code:-invalid or unavailable response}" >&2
   return 1
 }
 
@@ -97,19 +100,6 @@ image_ids() {
     container="$(compose ps -q "$service")" || return 1
     [[ -n "$container" && "$container" != *$'\n'* ]] || return 1
     docker inspect --format '{{.Image}}' "$container" || return 1
-  done
-}
-
-stop_project() {
-  local service containers
-  local -a ids
-  for service in web metadata backend; do
-    containers="$(docker ps -q --filter "label=com.docker.compose.project=$project" \
-      --filter "label=com.docker.compose.service=$service")" || return 1
-    if [[ -n "$containers" ]]; then
-      mapfile -t ids <<< "$containers"
-      docker stop "${ids[@]}" >/dev/null || return 1
-    fi
   done
 }
 
@@ -164,7 +154,9 @@ restore() {
   archive --compare --file checkout.tar --directory "$temp" || return 1
   state="$(git -C "$recovered_root" rev-parse HEAD)" || return 1
   [[ "$state" == "$BASE" ]] || return 1
-  stop_project || return 1
+  # Remove candidate containers and their private network before replacing bind sources.
+  docker compose --project-directory "$root" --project-name "$project" \
+    --env-file "$recovered_root/.env" -f "$recovered_root/docker-compose.yml" down >/dev/null || return 1
   displaced="$(mktemp -d "$record/failed.XXXXXX")" || return 1
   if [[ -d "$root" ]]; then mv -T -- "$root" "$displaced/$leaf" || return 1; fi
   if ! mv -T -- "$recovered_root" "$root"; then
@@ -174,7 +166,8 @@ restore() {
   rmdir "$temp" || return 1
   verify_data || return 1
   cmp -s old-head <(git_at symbolic-ref -q HEAD || true) || return 1
-  compose -f "$record/previous-images.yml" up -d --force-recreate --no-build --pull never >/dev/null || return 1
+  compose -f "$record/previous-images.yml" up -d --no-build --pull never backend metadata >/dev/null || return 1
+  compose -f "$record/previous-images.yml" up -d --no-deps --no-build --pull never web >/dev/null || return 1
   wait_http live || { log 'Restored stack failed liveness.'; return 1; }
   cmp -s old-image-ids <(image_ids) || { log 'Restored image IDs did not match.'; return 1; }
   wait_auth "$(<old-auth)" || return 1

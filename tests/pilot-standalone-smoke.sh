@@ -14,6 +14,7 @@ project="${project,,}"
 compose() { docker compose --project-name "$project" --project-directory "$RETRO_PILOT_ROOT" "$@"; }
 cleanup() {
   local status=$?
+  if ((status != 0)); then compose logs --tail=15 web backend metadata >&2 || true; fi
   compose down >/dev/null 2>&1 || true
   if ((status == 0)); then
     chmod -R u+rwX "$STAGE"
@@ -108,7 +109,7 @@ chmod 0600 public/screenshots/library/pilot.png
 cp "$ROOT/scripts/pilot-standalone.sh" "$STAGE/pilot.sh"
 
 compose up -d --no-build --pull never
-curl -fsS --retry 8 --retry-connrefused --retry-delay 1 "http://127.0.0.1:$PORT/healthz" >/dev/null
+curl -fsS --retry 8 --retry-all-errors --retry-delay 1 "http://127.0.0.1:$PORT/healthz" >/dev/null
 for service in backend metadata web; do
   docker inspect --format '{{.Image}}' "$(compose ps -q "$service")"
 done > "$STAGE/images-before"
