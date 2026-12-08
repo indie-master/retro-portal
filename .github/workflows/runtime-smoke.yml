@@ -32,11 +32,17 @@ jobs:
           "$CHROME" --version
           echo "CHROMIUM_EXECUTABLE=$CHROME" >> "$GITHUB_ENV"
 
-      - name: Install WebKit and the PS1 fixture tool
-        timeout-minutes: 5
+      # Dependency installation on a fresh hosted runner can exceed five minutes.
+      - name: Install WebKit and its system dependencies
+        timeout-minutes: 15
         run: |
           "$RUNNER_TEMP/retro-playwright/node_modules/.bin/playwright" install --with-deps webkit
-          sudo apt-get install -y -qq mame-tools
+
+      - name: Install and verify the PS1 fixture tool
+        timeout-minutes: 10
+        run: |
+          sudo apt-get -o Acquire::Retries=3 install -y -qq mame-tools
+          command -v chdman
 
       - name: Verify the runtime installer
         run: ./tests/emulator-installer-smoke.sh

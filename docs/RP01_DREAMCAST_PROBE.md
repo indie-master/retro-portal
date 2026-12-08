@@ -28,3 +28,8 @@ This tests a necessary compatibility layer, not actual Dreamcast game play, JIT 
 
 - Dreamcast asset hashes and temporary package preparation passed. The browser test timed out clicking the start button outside the viewport; it did not attempt actual initialization. The standalone harness now uses a positioned viewport and centered start button. A loopback subdomain avoids the upstream localhost-only CDN update check without relaxing CSP.
 - Existing PS1 WebKit regression failed with a bare NotAllowedError after guest-frame/input assertions; Chromium passed. The exact browser API and initiating phase are not known. Add WebKit-only rejection call-site instrumentation with no error suppression and retain the original assertions. No stable runtime code was changed on this diagnostic attempt. Await actual CI before concluding compatibility or fixing a specific browser API.
+
+## Second CI attempt (d3ad399)
+
+- Dreamcast Feasibility run 48084011276 / job 147539431695: PASS. Actual Flycast v1.0 WASM initialized via EmulatorJS 4.2.3. Log reports core flycast, WebGL2 and cross-origin isolation true, 268435456 bytes initial WASM memory, real GameManager, successful IDBFS mount and MEMFS boundary read/write. Guest execution and Dreamcast game boot remain untested.
+- CI Validate, Security and Standalone Pilot passed. Runtime Browser Smoke run 48084011113 / job 147539430288 timed out after five minutes while downloading Ubuntu dependencies for WebKit. Neither the PS1 permission diagnostics nor the browser regressions ran. Separate WebKit and fixture-tool installation steps, bounded to 15 and 10 minutes, respectively. Keep the existing browser assertions and security policy. Re-run before acceptance; the earlier WebKit NotAllowedError is still unresolved.
