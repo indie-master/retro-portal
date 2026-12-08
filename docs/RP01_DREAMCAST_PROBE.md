@@ -23,3 +23,8 @@ This tests a necessary compatibility layer, not actual Dreamcast game play, JIT 
 2. Select a documented, redistribution-permitted Dreamcast homebrew fixture (or an original SH4 program) and determine lawful BIOS/HLE requirements. Prove actual frame production, input and sound on the real core. If initialization fails, fix the proven compatibility difference first.
 3. Prototype a separate adapter and explicit BIOS paths; handle CHD safely, GDI/CUE multi-file manifests, runtime lifecycle, VMU saves, and feature gates. No public catalog entry until the playable path is verified and opt-in is approved.
 4. Run desktop and mobile capability tests. No production enablement, changes to the main branch, or rollout on this branch.
+
+## First CI attempt (36ae28b)
+
+- Dreamcast asset hashes and temporary package preparation passed. The browser test timed out clicking the start button outside the viewport; it did not attempt actual initialization. The standalone harness now uses a positioned viewport and centered start button. A loopback subdomain avoids the upstream localhost-only CDN update check without relaxing CSP.
+- Existing PS1 WebKit regression failed with a bare NotAllowedError after guest-frame/input assertions; Chromium passed. The exact browser API and initiating phase are not known. Add WebKit-only rejection call-site instrumentation with no error suppression and retain the original assertions. No stable runtime code was changed on this diagnostic attempt. Await actual CI before concluding compatibility or fixing a specific browser API.

@@ -35,6 +35,7 @@ function configureProbe() {
   window.EJS_pathtodata = '/emulatorjs/data/';
   window.EJS_startOnLoaded = false;
   window.EJS_startButtonName = 'Start runtime probe';
+  window.EJS_alignStartButton = 'center';
   window.EJS_language = 'en-US';
   window.EJS_disableAutoLang = false;
   window.EJS_threads = false;
@@ -97,7 +98,7 @@ function configureProbe() {
 }
 
 const html = '<!doctype html><html lang="en"><meta charset="utf-8"><title>Flycast probe</title>' +
-  '<div id="game" style="width:640px;height:480px"></div>' +
+  '<div id="game" style="position:relative;width:640px;height:480px;margin:24px;overflow:hidden"></div>' +
   '<script src="/probe/bootstrap.js"></script><script src="/emulatorjs/data/loader.js"></script></html>';
 const bootstrap = '(' + configureProbe.toString() + ')();';
 const mime = { '.js': 'application/javascript', '.css': 'text/css', '.json': 'application/json',
@@ -142,7 +143,9 @@ async function main() {
     server.once('error', reject);
     server.listen(0, '127.0.0.1', resolve);
   });
-  const origin = 'http://127.0.0.1:' + server.address().port;
+  // Chromium resolves *.localhost to loopback. Unlike bare localhost, this
+  // hostname does not trigger the pinned frontend's automatic CDN update check.
+  const origin = 'http://flycast.localhost:' + server.address().port;
   let browser;
   try {
     browser = await chromium.launch({
@@ -170,7 +173,11 @@ async function main() {
     await page.goto(origin);
     await page.waitForFunction(() => window.EJS_emulator &&
       window.EJS_emulator.downloadFiles.name === 'probeInitializedCore', null, { timeout: 30000 });
-    await page.getByText('Start runtime probe', { exact: true }).click();
+    const button = page.locator('#game .ejs_start_button');
+    await button.waitFor({ state: 'visible', timeout: 10000 });
+    console.log('Start button bounds:', JSON.stringify(await button.boundingBox()));
+    // Real click, not a bypass of the normal start handler.
+    await button.click({ timeout: 10000 });
     try {
       await page.waitForFunction(() => window.__flycastProbe.status !== 'pending' ||
         window.EJS_emulator?.failedToStart, null, { timeout: 90000 });

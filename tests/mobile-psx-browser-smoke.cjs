@@ -42,6 +42,56 @@ async function setupPage(browser) {
   const context = await browser.newContext({ ...iphone, viewport: { width: 844, height: 390 } });
   const page = await context.newPage();
   const errors = [];
+  if (browserName === 'webkit') {
+    // Diagnostic-only: preserve rejection semantics and record the original
+    // API call site; do not prevent unhandledrejection or waive page errors.
+    await page.addInitScript(() => {
+      window.rpPermissionTrace = [];
+      window.rpTestPhase = 'navigation';
+      function record(api, error, caller) {
+        const entry = {
+          api, phase: window.rpTestPhase, name: error?.name,
+          message: error?.message, caller, stack: error?.stack,
+          activation: navigator.userActivation?.isActive ?? null
+        };
+        window.rpPermissionTrace.push(entry);
+        console.warn('RP_PERMISSION_TRACE', JSON.stringify(entry));
+      }
+      function trace(proto, method, label) {
+        const original = proto?.[method];
+        if (typeof original !== 'function') return;
+        try {
+          proto[method] = function (...args) {
+            const caller = new Error(label).stack;
+            let result;
+            try { result = Reflect.apply(original, this, args); }
+            catch (error) { record(label, error, caller); throw error; }
+            if (!result || typeof result.then !== 'function') return result;
+            return result.then(undefined, error => {
+              record(label, error, caller);
+              throw error;
+            });
+          };
+        } catch { /* Some native prototypes are immutable. */ }
+      }
+      for (const [proto, method, label] of [
+        [window.AudioContext?.prototype, 'resume', 'AudioContext.resume'],
+        [window.webkitAudioContext?.prototype, 'resume', 'webkitAudioContext.resume'],
+        [window.AudioContext?.prototype, 'suspend', 'AudioContext.suspend'],
+        [window.HTMLMediaElement?.prototype, 'play', 'HTMLMediaElement.play'],
+        [window.Element?.prototype, 'requestPointerLock', 'Element.requestPointerLock'],
+        [window.Element?.prototype, 'requestFullscreen', 'Element.requestFullscreen'],
+        [window.Element?.prototype, 'webkitRequestFullscreen', 'Element.webkitRequestFullscreen'],
+        [window.ScreenOrientation?.prototype, 'lock', 'ScreenOrientation.lock']
+      ]) trace(proto, method, label);
+      window.addEventListener('unhandledrejection', event => {
+        record('unhandledrejection', event.reason, null);
+      });
+    });
+    page.on('console', message => {
+      if (message.text().startsWith('RP_PERMISSION_TRACE')) console.log(message.text());
+    });
+  }
   page.on('pageerror', error => errors.push(error.stack || error.message));
   return { context, page, errors };
 }
@@ -169,9 +219,12 @@ async function checkDisc(browser, game) {
     }
     assert.ok(ranges.filter(item => item.status() === 206).length >= 2);
     assert.equal(offset, game.rom.length, 'all disc bytes must arrive in validated 206 responses');
+    await page.evaluate(() => { window.rpTestPhase = 'audio activation'; });
     const resume = page.getByRole('button', { name: 'Продолжить игру' });
     if (await resume.isVisible()) await resumeAudio(page, resume, { allowAutomatic: true });
+    await page.evaluate(() => { window.rpTestPhase = 'guest frame sampling'; });
     await checkProgram(page);
+    await page.evaluate(() => { window.rpTestPhase = 'touch input'; });
     const touch = page.locator('#game .b_cross').first();
     await page.evaluate(() => {
       const manager = window.EJS_emulator.gameManager;
@@ -184,6 +237,8 @@ async function checkDisc(browser, game) {
     });
     await tapControl(touch, 'PlayStation Cross button');
     await page.waitForFunction(() => window.testTouchValues.includes(1) && window.testTouchValues.includes(0), null, { timeout: 5000 });
+    if (errors.length) console.error('PS1 permission diagnostics:', JSON.stringify(
+      await page.evaluate(() => window.rpPermissionTrace || [])));
     assert.deepEqual(errors, [], errors.join('\n'));
     console.log(`${browserName}: real PCSX-ReARMed streamed and executed ${game.format.toUpperCase()} (${game.rom.length} bytes).`);
   } finally {
