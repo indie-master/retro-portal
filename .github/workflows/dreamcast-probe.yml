@@ -1,0 +1,50 @@
+name: Dreamcast Feasibility
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/prepare-flycast-probe.sh'
+      - 'tests/flycast-runtime-probe.cjs'
+      - '.github/workflows/dreamcast-probe.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  flycast-initialization:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install test dependencies
+        run: |
+          if ! command -v 7z; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq 7zip
+          fi
+          npm install --prefix "$RUNNER_TEMP/retro-playwright" playwright@1.62.1
+          command -v google-chrome
+      - name: Verify pinned runtimes and prepare isolated package
+        run: |
+          bash -n scripts/prepare-flycast-probe.sh
+          node --check tests/flycast-runtime-probe.cjs
+          bash scripts/install-emulatorjs.sh 4.2.3
+          bash scripts/prepare-flycast-probe.sh "$RUNNER_TEMP/flycast-probe"
+          # Refuse to overwrite the verified output on repeated execution.
+          if bash scripts/prepare-flycast-probe.sh "$RUNNER_TEMP/flycast-probe"; then
+            echo 'Unexpected overwrite acceptance' >&2
+            exit 1
+          fi
+          bash scripts/install-emulatorjs.sh --check
+      - name: Initialize actual Flycast WASM through EmulatorJS
+        run: |
+          export NODE_PATH="$RUNNER_TEMP/retro-playwright/node_modules"
+          export FLYCAST_PROBE_DIR="$RUNNER_TEMP/flycast-probe"
+          export CHROMIUM_EXECUTABLE="$(command -v google-chrome)"
+          node tests/flycast-runtime-probe.cjs

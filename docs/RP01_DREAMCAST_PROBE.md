@@ -1,0 +1,25 @@
+# Dreamcast feasibility probe (RP-01 preparation)
+
+This is a non-production technical spike, based on the verified RP-01 preparatory commit `6af0b91d619be23362993bca479a87a28a8580b6`. It does not enable Dreamcast cards, modify the stable runtime, close RP-00.1, or accept RP-01. The roadmap still places production runtime integration in RP-05/RP-11, with prior acceptance gates.
+
+## Confirmed source contract
+
+- Flycast WASM v1.0 is a non-threaded Emscripten module built against an EmulatorJS RetroArch tree, exports EJS_Runtime, uses WebGL2, initially allocates 256 MiB WASM memory, and allows memory growth (upstream build-prod.sh).
+- Upstream ships separate JS and WASM assets, not an EmulatorJS 4.2.3 core package. EmulatorJS 4.2.3 downloads a report and a 7z .data package, extracts core.json/JS/WASM, runs EJS_Runtime with noInitialRun, constructs GameManager, mounts IDBFS, downloads content and then calls main. EJS_paths can override the exact report/package basenames. WebGL2 and thread defaults must select the non-legacy, non-thread package.
+- Upstream core metadata says save: state; this is not proof of VMU or save-state compatibility. The production integration must identify actual VMU paths and save semantics. EJS supports explicit external files; Dreamcast needs two BIOS files, unlike the current portal's EJS_biosUrl single-file setup.
+- Both sources: https://github.com/nasomers/flycast-wasm/tree/16e9c7b4b7065a4bd42e7490e8aab3e9283d5415 and https://github.com/EmulatorJS/EmulatorJS/tree/v4.2.3/data/src.
+
+## Executable probe
+
+scripts/prepare-flycast-probe.sh downloads the two pinned release assets, validates their published SHA-256, checks WASM validity and creates a temporary 7z package from upstream metadata/license. It refuses to overwrite an existing destination and does not change EmulatorJS's verified directory. It is not a production installer. The separate CI workflow runs the pinned EmulatorJS installer and confirms its integrity afterward.
+
+tests/flycast-runtime-probe.cjs serves the pinned loader and the temporary Flycast package from a loopback-only server with the production-equivalent isolation and script policy. In headless Chromium with software WebGL2, the upstream loader performs real package download, decompression, JS load, and EJS_Runtime initialization. The probe intercepts downloadFiles only after initialization, constructs the real GameManager, mounts IDBFS, checks expected exports and exercises MEMFS ftruncate/write/read with boundary offsets. The test deliberately stops before guest execution and verifies no ROM fetch, no external browser request and no start event.
+
+This tests a necessary compatibility layer, not actual Dreamcast game play, JIT operation, audio, VMU, input, framerate, real GPU, Safari or mobile memory. The test uses no commercial BIOS or ROM and is not part of standalone readiness. The test package is ephemeral and not distributed as a release artifact. Before distribution, verify corresponding source/build dependencies and GPL obligations; no commercial content may be bundled.
+
+## Gates after this spike
+
+1. Inspect actual CI results and diagnostics. Do not mark the probe PASS before execution.
+2. Select a documented, redistribution-permitted Dreamcast homebrew fixture (or an original SH4 program) and determine lawful BIOS/HLE requirements. Prove actual frame production, input and sound on the real core. If initialization fails, fix the proven compatibility difference first.
+3. Prototype a separate adapter and explicit BIOS paths; handle CHD safely, GDI/CUE multi-file manifests, runtime lifecycle, VMU saves, and feature gates. No public catalog entry until the playable path is verified and opt-in is approved.
+4. Run desktop and mobile capability tests. No production enablement, changes to the main branch, or rollout on this branch.
