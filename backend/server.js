@@ -334,6 +334,7 @@ async function hydrateGame(game) {
     autoManaged: Boolean(game.autoManaged),
     metadataSource: game.metadataSource || '',
     pendingMetadata: game.pendingMetadata && typeof game.pendingMetadata === 'object' ? game.pendingMetadata : null,
+    public: game.public !== false,
     publicVisible: playable && game.public !== false,
     romUrl: installed ? publicFileUrl('/roms', game.rom) : null,
     biosUrls: biosInstalled ? biosFiles.map((item) => publicFileUrl('/bios', item)).filter(Boolean) : [],
