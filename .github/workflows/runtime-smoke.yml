@@ -8,7 +8,11 @@ on:
 
 jobs:
   emulatorjs-browser:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      PLAYWRIGHT_VERSION: '1.62.1'
+      WEBKIT_IMAGE: mcr.microsoft.com/playwright:v1.62.1-noble
     steps:
       - uses: actions/checkout@v4
         with:
@@ -27,21 +31,32 @@ jobs:
 
       - name: Install Playwright and locate Chrome
         run: |
-          npm install --prefix "$RUNNER_TEMP/retro-playwright" playwright@1.62.1
+          npm install --prefix "$RUNNER_TEMP/retro-playwright" "playwright@$PLAYWRIGHT_VERSION"
           CHROME="$(command -v google-chrome)"
           "$CHROME" --version
           echo "CHROMIUM_EXECUTABLE=$CHROME" >> "$GITHUB_ENV"
 
-      # Dependency installation on a fresh hosted runner can exceed five minutes.
-      - name: Install WebKit and its system dependencies
-        timeout-minutes: 15
+      # The matching official image already includes WebKit and its native
+      # dependencies. Keep the host Compose stack and Chrome test unchanged.
+      - name: Pull and verify the pinned WebKit test image
+        timeout-minutes: 12
         run: |
-          "$RUNNER_TEMP/retro-playwright/node_modules/.bin/playwright" install --with-deps webkit
+          test "$WEBKIT_IMAGE" = "mcr.microsoft.com/playwright:v${PLAYWRIGHT_VERSION}-noble"
+          docker pull "$WEBKIT_IMAGE"
+          docker image inspect --format '{{json .RepoDigests}}' "$WEBKIT_IMAGE"
+          docker run --rm --init \
+            --user "$(id -u):$(id -g)" -e HOME=/tmp \
+            -e NODE_PATH=/opt/retro-playwright/node_modules \
+            --mount "type=bind,src=$RUNNER_TEMP/retro-playwright,dst=/opt/retro-playwright,readonly" \
+            "$WEBKIT_IMAGE" node -e 'const fs=require("node:fs"); const {webkit}=require("playwright"); fs.accessSync(webkit.executablePath(),fs.constants.X_OK); console.log("WebKit executable:",webkit.executablePath())'
 
       - name: Install and verify the PS1 fixture tool
-        timeout-minutes: 10
+        timeout-minutes: 12
         run: |
-          sudo apt-get -o Acquire::Retries=3 install -y -qq mame-tools
+          if ! command -v chdman; then
+            sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update -qq
+            sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y -qq --no-install-recommends mame-tools
+          fi
           command -v chdman
 
       - name: Verify the runtime installer
@@ -96,7 +111,18 @@ jobs:
           export PSX_FIXTURES="$RUNNER_TEMP/retro-psx-fixtures"
           check psx-fixtures python3 tests/create-psx-fixtures.py "$PSX_FIXTURES"
           check psx-chromium node tests/mobile-psx-browser-smoke.cjs chromium
-          check psx-webkit node tests/mobile-psx-browser-smoke.cjs webkit
+          # Run the identical WebKit test in the prebuilt browser environment.
+          # Linux host networking retains the existing loopback-only portal.
+          # Use the runner UID/GID to preserve catalog and token permissions.
+          check psx-webkit docker run --rm --init --network host \
+            --add-host retro.localhost:127.0.0.1 \
+            --user "$(id -u):$(id -g)" -e HOME=/tmp \
+            -e NODE_PATH=/opt/retro-playwright/node_modules \
+            -e PSX_FIXTURES=/fixtures -e RETRO_PORTAL_URL \
+            --mount "type=bind,src=$PWD,dst=/work" \
+            --mount "type=bind,src=$RUNNER_TEMP/retro-playwright,dst=/opt/retro-playwright,readonly" \
+            --mount "type=bind,src=$PSX_FIXTURES,dst=/fixtures,readonly" \
+            --workdir /work "$WEBKIT_IMAGE" node tests/mobile-psx-browser-smoke.cjs webkit
           curl -fsS http://127.0.0.1:18091/emulatorjs-mobile-loader.js | grep -q 'mobileDiscStream'
           curl -fsS http://127.0.0.1:18091/mobile-disc-stream.js | grep -q 'CHUNK_BYTES'
 
