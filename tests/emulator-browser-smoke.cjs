@@ -76,12 +76,93 @@ async function browserSmoke() {
       assert.deepEqual(pageErrors, []);
       console.log(`EmulatorJS started ${game.title} with a running canvas (${fixture.touch ? 'touch' : 'desktop'}).`);
       launched.push(game);
+      if (launched.length === 1) await publicationSmoke(admin, game, token);
       await context.close();
     }
   } finally {
     await browser.close();
   }
   return { launched, token };
+}
+
+
+async function publicationSmoke(admin, game, token) {
+  const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+  const adminUrl = new URL(`/api/admin/games/${encodeURIComponent(game.id)}`, diskBase);
+  const publicUrl = new URL(`/api/games/${encodeURIComponent(game.id)}`, diskBase);
+  const patch = async data => {
+    const response = await fetch(adminUrl, { method: 'PATCH', headers, body: JSON.stringify(data) });
+    assert.equal(response.status, 200);
+    return (await response.json()).game;
+  };
+  try {
+    const hidden = await patch({ public: false });
+    assert.equal(hidden.public, false);
+    assert.equal(hidden.playable, true);
+    assert.equal(hidden.publicVisible, false);
+    assert.equal((await fetch(publicUrl)).status, 404);
+
+    await admin.reload();
+    const card = admin.locator(`[data-game-id="${game.id}"]`);
+    await card.waitFor({ state: 'visible', timeout: 10000 });
+    await card.locator('summary').click();
+    const checkbox = card.locator('[data-field="public"]');
+    assert.equal(await checkbox.isChecked(), false);
+    await card.locator('[data-field="description"]').fill('Publication regression fixture');
+    const [saved] = await Promise.all([
+      admin.waitForResponse(response => response.request().method() === 'PATCH' &&
+        response.url().endsWith(`/api/admin/games/${game.id}`)),
+      card.locator('[data-save]').click()
+    ]);
+    assert.equal(saved.status(), 200);
+    assert.equal((await saved.json()).game.public, false);
+    assert.equal((await fetch(publicUrl)).status, 404);
+    const catalog = await (await fetch(new URL('/api/games', diskBase))).json();
+    assert.ok(!catalog.games.some(entry => entry.id === game.id));
+    console.log('Editing a hidden game preserves its publication choice.');
+  } finally {
+    const restored = await patch({ public: true, description: game.description || '' });
+    assert.equal(restored.publicVisible, true);
+  }
+}
+
+// This is a catalog-gating fixture, NOT a valid Dreamcast disc or a boot test.
+// Run only in the disposable integration environment used by this test suite.
+async function dreamcastGateSmoke({ token }) {
+  const headers = { Authorization: `Bearer ${token}` };
+  const biosPaths = ['games/bios/dreamcast/dc_boot.bin', 'games/bios/dreamcast/dc_flash.bin'];
+  const created = [];
+  try {
+    for (const path of biosPaths) {
+      await fs.writeFile(path, Buffer.from('synthetic catalog fixture'), { flag: 'wx' });
+      created.push(path);
+    }
+    const response = await fetch(new URL('/api/admin/upload/rom', diskBase), {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/octet-stream',
+        'X-System': 'dreamcast', 'X-File-Name': encodeURIComponent('rp01-dreamcast-gate-fixture.chd') },
+      body: Buffer.from('MComprHD synthetic catalog fixture')
+    });
+    assert.equal(response.status, 201);
+    const { game } = await response.json();
+    assert.equal(game.system, 'Dreamcast');
+    assert.equal(game.installed, true);
+    assert.equal(game.biosInstalled, true);
+    assert.equal(game.experimental, true);
+    assert.equal(game.runtimeReady, false);
+    assert.equal(game.playable, false);
+    assert.equal(game.publicVisible, false);
+    const admin = await fetch(new URL('/api/admin/games', diskBase), { headers });
+    assert.equal(admin.status, 200);
+    assert.ok((await admin.json()).games.some(entry => entry.id === game.id && entry.status === 'experimental'));
+    const catalog = await (await fetch(new URL('/api/games', diskBase))).json();
+    assert.ok(!catalog.games.some(entry => entry.id === game.id));
+    assert.equal((await fetch(new URL(`/api/games/${game.id}`, diskBase))).status, 404);
+    assert.equal((await fetch(new URL('/readyz', diskBase))).status, 200);
+    console.log('Unsupported Dreamcast remains visible to administrators only, without failing stable runtime readiness.');
+  } finally {
+    for (const path of created) await fs.unlink(path);
+  }
 }
 
 async function readinessSmoke({ launched, token }) {
@@ -135,7 +216,10 @@ async function readinessSmoke({ launched, token }) {
   await waitForStatus(gameUrl, 200);
 }
 
-browserSmoke().then(readinessSmoke).catch(error => {
+browserSmoke().then(async result => {
+  await readinessSmoke(result);
+  await dreamcastGateSmoke(result);
+}).catch(error => {
   console.error(error);
   process.exitCode = 1;
 });
