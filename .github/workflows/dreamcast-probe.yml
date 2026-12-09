@@ -5,6 +5,7 @@ on:
     paths:
       - 'scripts/prepare-flycast-probe.sh'
       - 'tests/flycast-runtime-probe.cjs'
+      - 'tests/create-dreamcast-fixture.py'
       - '.github/workflows/dreamcast-probe.yml'
   workflow_dispatch:
 
@@ -48,3 +49,13 @@ jobs:
           export FLYCAST_PROBE_DIR="$RUNNER_TEMP/flycast-probe"
           export CHROMIUM_EXECUTABLE="$(command -v google-chrome)"
           node tests/flycast-runtime-probe.cjs
+      - name: Execute original SH4 ELF and verify framebuffer
+        timeout-minutes: 5
+        run: |
+          export NODE_PATH="$RUNNER_TEMP/retro-playwright/node_modules"
+          export FLYCAST_PROBE_DIR="$RUNNER_TEMP/flycast-probe"
+          export CHROMIUM_EXECUTABLE="$(command -v google-chrome)"
+          export FLYCAST_GUEST_ELF="$RUNNER_TEMP/dreamcast-fixture/rp-dreamcast.elf"
+          python3 tests/create-dreamcast-fixture.py "$FLYCAST_GUEST_ELF"
+          readelf -h -l "$FLYCAST_GUEST_ELF"
+          node tests/flycast-runtime-probe.cjs --guest

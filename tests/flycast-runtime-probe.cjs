@@ -1,6 +1,6 @@
 'use strict';
 // A real EmulatorJS 4.2.3 loader + real Flycast release initialization test.
-// Intentionally stops before running a disc, BIOS, or guest program.
+// Default stops before guest execution; --guest executes an original SH4 ELF.
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const { createReadStream } = require('node:fs');
@@ -10,6 +10,9 @@ const { chromium } = require('playwright');
 
 const runtimeRoot = path.resolve('emulatorjs/data');
 const probeRoot = process.env.FLYCAST_PROBE_DIR;
+const guest = process.argv[2] === '--guest';
+const guestFile = process.env.FLYCAST_GUEST_ELF;
+if (guest) assert.ok(guestFile, 'Set FLYCAST_GUEST_ELF to the generated original ELF');
 assert.ok(probeRoot, 'Set FLYCAST_PROBE_DIR to the verified temporary package directory');
 
 const headers = {
@@ -22,6 +25,7 @@ const headers = {
 };
 
 function configureProbe() {
+  const guest = new URLSearchParams(location.search).get('mode') === 'guest';
   window.__flycastProbe = { status: 'pending' };
   const failed = error => {
     window.__flycastProbe = { status: 'failed', error: String(error?.stack || error) };
@@ -29,9 +33,9 @@ function configureProbe() {
   window.EJS_player = '#game';
   window.EJS_core = 'flycast';
   window.EJS_controlScheme = 'gba';
-  // This URL is a sentinel; the probe must never attempt to download a game.
-  window.EJS_gameUrl = '/probe/no-game.chd';
-  window.EJS_gameName = 'Flycast initialization probe';
+  // The initialization mode must never fetch its sentinel.
+  window.EJS_gameUrl = guest ? '/probe/rp-dreamcast.elf' : '/probe/no-game.chd';
+  window.EJS_gameName = guest ? 'Original Dreamcast SH4 framebuffer test' : 'Flycast initialization probe';
   window.EJS_pathtodata = '/emulatorjs/data/';
   window.EJS_startOnLoaded = false;
   window.EJS_startButtonName = 'Start runtime probe';
@@ -40,13 +44,30 @@ function configureProbe() {
   window.EJS_disableAutoLang = false;
   window.EJS_threads = false;
   window.EJS_disableLocalStorage = true;
-  window.EJS_defaultOptions = { webgl2Enabled: 'enabled', ejs_threads: 'disabled' };
+  window.EJS_defaultOptions = {
+    webgl2Enabled: 'enabled', ejs_threads: 'disabled',
+    ...(guest ? {
+      reicast_hle_bios: 'enabled', reicast_boot_to_bios: 'disabled',
+      reicast_threaded_rendering: 'disabled', reicast_internal_resolution: '640x480'
+    } : {})
+  };
+  window.EJS_biosUrl = '';
+  window.EJS_disableCue = true;
   window.EJS_paths = {
     'flycast.json': '/probe/flycast.json',
     'flycast-wasm.data': '/probe/flycast-wasm.data'
   };
   window.EJS_ready = () => {
     const emulator = window.EJS_emulator;
+    if (guest) {
+      // Do not intercept downloadFiles/startGame/callMain on this path.
+      // The pinned frontend must load the ELF and run the real guest.
+      emulator.on('start', () => {
+        window.__flycastProbe = { status: 'guest-started' };
+      });
+      window.__flycastGuestReady = true;
+      return;
+    }
     // Keep the upstream core download, 7z decoding, blob JS execution and
     // EJS_Runtime instantiation intact. Stop at the real downloadFiles boundary.
     emulator.downloadFiles = async function probeInitializedCore() {
@@ -115,7 +136,9 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/') return send(html, 'text/html; charset=utf-8');
     if (pathname === '/probe/bootstrap.js') return send(bootstrap, 'application/javascript');
     let file;
-    if (['/probe/flycast.json', '/probe/flycast-wasm.data'].includes(pathname)) {
+    if (guest && pathname === '/probe/rp-dreamcast.elf') {
+      file = guestFile;
+    } else if (['/probe/flycast.json', '/probe/flycast-wasm.data'].includes(pathname)) {
       file = path.join(probeRoot, path.basename(pathname));
     } else if (pathname.startsWith('/emulatorjs/data/')) {
       file = path.resolve(runtimeRoot, decodeURIComponent(pathname.slice('/emulatorjs/data/'.length)));
@@ -138,6 +161,60 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+async function checkGuestFrame(page, expectedElf) {
+  const runtime = await page.evaluate(() => {
+    const emulator = window.EJS_emulator;
+    const fs = emulator.gameManager.FS;
+    return {
+      core: emulator.getCore(), started: emulator.started, paused: emulator.paused,
+      isolated: window.crossOriginIsolated, webgl2: emulator.webgl2Enabled,
+      filename: emulator.fileName,
+      bytes: Array.from(fs.readFile('/' + emulator.fileName.replace(/^\\/+/, ''))),
+      frame: emulator.gameManager.functions.getFrameNum()
+    };
+  });
+  assert.equal(runtime.core, 'flycast');
+  assert.equal(runtime.started, true);
+  assert.equal(runtime.paused, false);
+  assert.equal(runtime.isolated, true);
+  assert.equal(runtime.webgl2, true);
+  assert.deepEqual(Buffer.from(runtime.bytes), expectedElf);
+  const canvas = page.locator('#game canvas').first();
+  let sampled;
+  // Read actual composited pixels instead of inspecting the emulated RAM or
+  // trusting the start event. Never paint the test colors from host JS.
+  for (let attempt = 0; attempt < 30; attempt++) {
+    const screenshot = await canvas.screenshot({ timeout: 5000 });
+    sampled = await page.evaluate(async base64 => {
+      const image = new Image();
+      image.src = 'data:image/png;base64,' + base64;
+      await image.decode();
+      const sample = document.createElement('canvas');
+      sample.width = image.width;
+      sample.height = image.height;
+      const ctx = sample.getContext('2d');
+      ctx.drawImage(image, 0, 0);
+      const points = [0.25, 0.75].map(y => Array.from(ctx.getImageData(
+        Math.floor(image.width * 0.5), Math.floor(image.height * y), 1, 1).data));
+      return { points, width: image.width, height: image.height };
+    }, screenshot.toString('base64'));
+    const [top, bottom] = sampled.points;
+    const green = top[1] > 170 && top[0] < 80 && top[2] < 80;
+    const magenta = bottom[0] > 170 && bottom[1] < 80 && bottom[2] > 170;
+    if (green && magenta) break;
+    if (attempt === 29) assert.fail('SH4 framebuffer signature absent: ' + JSON.stringify(sampled));
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
+  await page.waitForFunction(previous =>
+    window.EJS_emulator.gameManager.functions.getFrameNum() > previous,
+  runtime.frame, { timeout: 15000 });
+  console.log('FLYCAST_GUEST_RESULT', JSON.stringify({
+    core: runtime.core, file: runtime.filename, bytes: runtime.bytes.length,
+    firstFrame: runtime.frame, sampled,
+    laterFrame: await page.evaluate(() => window.EJS_emulator.gameManager.functions.getFrameNum())
+  }));
+}
+
 async function main() {
   await new Promise((resolve, reject) => {
     server.once('error', reject);
@@ -153,7 +230,7 @@ async function main() {
       args: ['--disable-dev-shm-usage', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader']
     });
     const page = await browser.newPage();
-    const errors = [], external = [], packages = [], sentinel = [];
+    const errors = [], external = [], packages = [], sentinel = [], guests = [];
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', msg => {
       if (['warning', 'error'].includes(msg.type())) console.log('browser:', msg.text().slice(0, 1000));
@@ -163,6 +240,7 @@ async function main() {
     });
     page.on('response', response => {
       if (response.url().endsWith('/probe/flycast-wasm.data')) packages.push(response.status());
+      if (response.url().endsWith('/probe/rp-dreamcast.elf')) guests.push(response.status());
     });
     await page.route('**/*', route => {
       const url = new URL(route.request().url());
@@ -170,9 +248,10 @@ async function main() {
       external.push(url.href);
       return route.abort();
     });
-    await page.goto(origin);
-    await page.waitForFunction(() => window.EJS_emulator &&
-      window.EJS_emulator.downloadFiles.name === 'probeInitializedCore', null, { timeout: 30000 });
+    await page.goto(origin + (guest ? '/?mode=guest' : '/'));
+    await page.waitForFunction(isGuest => window.EJS_emulator &&
+      (isGuest ? window.__flycastGuestReady :
+        window.EJS_emulator.downloadFiles.name === 'probeInitializedCore'), guest, { timeout: 30000 });
     const button = page.locator('#game .ejs_start_button');
     await button.waitFor({ state: 'visible', timeout: 10000 });
     console.log('Start button bounds:', JSON.stringify(await button.boundingBox()));
@@ -193,6 +272,18 @@ async function main() {
       progress: window.EJS_emulator?.textElem?.innerText
     }));
     console.log('FLYCAST_PROBE_RESULT', JSON.stringify(result));
+    if (guest) {
+      assert.equal(result.status, 'guest-started', result.error || result.progress);
+      assert.equal(result.failedToStart, false);
+      assert.ok(guests.includes(200), 'The original guest ELF must be fetched');
+      await checkGuestFrame(page, await fs.readFile(guestFile));
+      assert.ok(packages.includes(200));
+      assert.deepEqual(sentinel, []);
+      assert.deepEqual(external, []);
+      assert.deepEqual(errors, []);
+      console.log('PASS: original SH4 guest executed, framebuffer signature and frame progression verified.');
+      return;
+    }
     assert.equal(result.status, 'initialized', result.error || result.progress);
     assert.equal(result.failedToStart, false);
     assert.equal(result.core, 'flycast');
