@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'scripts/prepare-flycast-probe.sh'
+      - 'scripts/build-flycast-probe.sh'
       - 'tests/flycast-runtime-probe.cjs'
       - 'tests/create-dreamcast-fixture.py'
       - '.github/workflows/dreamcast-probe.yml'
@@ -14,12 +15,13 @@ permissions:
 
 jobs:
   flycast-initialization:
-    runs-on: ubuntu-latest
-    timeout-minutes: 12
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: false
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -34,6 +36,7 @@ jobs:
       - name: Verify pinned runtimes and prepare isolated package
         run: |
           bash -n scripts/prepare-flycast-probe.sh
+          bash -n scripts/build-flycast-probe.sh
           node --check tests/flycast-runtime-probe.cjs
           bash scripts/install-emulatorjs.sh 4.2.3
           bash scripts/prepare-flycast-probe.sh "$RUNNER_TEMP/flycast-probe"
@@ -49,11 +52,22 @@ jobs:
           export FLYCAST_PROBE_DIR="$RUNNER_TEMP/flycast-probe"
           export CHROMIUM_EXECUTABLE="$(command -v google-chrome)"
           node tests/flycast-runtime-probe.cjs
+      - name: Build a strict-link Flycast candidate from pinned sources
+        timeout-minutes: 35
+        run: |
+          bash scripts/build-flycast-probe.sh "$RUNNER_TEMP/flycast-rebuilt"
+      - name: Initialize rebuilt Flycast WASM through EmulatorJS
+        timeout-minutes: 3
+        run: |
+          export NODE_PATH="$RUNNER_TEMP/retro-playwright/node_modules"
+          export FLYCAST_PROBE_DIR="$RUNNER_TEMP/flycast-rebuilt"
+          export CHROMIUM_EXECUTABLE="$(command -v google-chrome)"
+          node tests/flycast-runtime-probe.cjs
       - name: Execute original SH4 ELF and verify framebuffer
         timeout-minutes: 5
         run: |
           export NODE_PATH="$RUNNER_TEMP/retro-playwright/node_modules"
-          export FLYCAST_PROBE_DIR="$RUNNER_TEMP/flycast-probe"
+          export FLYCAST_PROBE_DIR="$RUNNER_TEMP/flycast-rebuilt"
           export CHROMIUM_EXECUTABLE="$(command -v google-chrome)"
           export FLYCAST_GUEST_ELF="$RUNNER_TEMP/dreamcast-fixture/rp-dreamcast.elf"
           python3 tests/create-dreamcast-fixture.py "$FLYCAST_GUEST_ELF"
