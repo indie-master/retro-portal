@@ -31,6 +31,7 @@ jobs:
       - name: JavaScript syntax
         run: |
           for file in backend/*.js public/*.js pages/*.js; do node --check "$file"; done
+          find tests scripts -type f \( -name '*.js' -o -name '*.cjs' -o -name '*.mjs' \) -print0 | xargs -0 -r -n1 node --check
           node scripts/mobile-player-smoke.mjs
           node scripts/mobile-disc-stream-smoke.mjs
           node --test tests/library-images.test.mjs

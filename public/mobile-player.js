@@ -9,6 +9,36 @@
     return bindListeners.call(this);
   };
 
+  // EmulatorJS 4.2.3's compiled RetroArch helper assigns the promise from
+  // navigator.wakeLock.request("screen") inside a synchronous try/catch.
+  // A denied permission rejects asynchronously and otherwise escapes as a
+  // page error. Patch only that known request in the in-memory core glue,
+  // before EJS loads its script. Do not change the pinned archives, browser
+  // prototypes, permission policy, or any unrelated rejection.
+  const initGameCore = EmulatorJS.prototype.initGameCore;
+  EmulatorJS.prototype.initGameCore = function initMobileGameCore(js, wasm, thread) {
+    const source = typeof js === 'string' ? js : new TextDecoder('utf-8', { fatal: true }).decode(js);
+    if (!source.includes('PlatformEmscriptenDoSetWakeLock')) {
+      return initGameCore.call(this, js, wasm, thread);
+    }
+    const request = /\b([A-Za-z_$][\w$]*)\.sentinelPromise\s*=\s*(navigator\.wakeLock\.request\(\s*(["'])screen\3\s*\))/g;
+    const matches = [...source.matchAll(request)];
+    if (matches.length !== 1) {
+      // Unknown or absent glue: do not rewrite a different implementation.
+      // Real browser checks still require zero unhandled rejections.
+      if (matches.length > 1 || source.includes('navigator.wakeLock.request')) {
+        console.warn('Unrecognized RetroArch Wake Lock glue; no compatibility patch applied.');
+      }
+      return initGameCore.call(this, js, wasm, thread);
+    }
+    const patched = source.replace(request, (_, owner, call) =>
+      owner + '.sentinelPromise=(()=>{const pending=' + call +
+      '.catch(error=>{if(error?.name!=="NotAllowedError")throw error;' +
+      'if(' + owner + '.sentinelPromise===pending)' + owner + '.sentinelPromise=null;' +
+      'console.info("Retro Portal: screen Wake Lock denied; continuing without it.");return null;});return pending;})()');
+    return initGameCore.call(this, patched, wasm, thread);
+  };
+
   EmulatorJS.prototype.checkStarted = function checkMobileAudio() {
     const audio = this.Module.AL?.currentCtx?.audioCtx;
     if (!audio || !['suspended', 'interrupted'].includes(audio.state)) return;

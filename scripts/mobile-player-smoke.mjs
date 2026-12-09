@@ -147,3 +147,58 @@ assert.equal(desktop.context.window.EJS_mobileDiscStream, false);
 assert.equal(desktop.appendedScripts[0].src, '/emulatorjs/data/loader.js');
 
 console.log('Simple mobile player smoke checks passed.');
+
+
+// Execute the actual mobile adapter and the transformed upstream-style
+// Wake Lock helper. The host API is simulated only in this unit test.
+const mobileAdapter = await fs.readFile(new URL('../public/mobile-player.js', import.meta.url), 'utf8');
+class FakeEmulator {
+  bindListeners() {}
+  initGameCore(js, wasm, thread) { return { js, wasm, thread }; }
+}
+vm.runInNewContext(mobileAdapter, { EmulatorJS: FakeEmulator, TextDecoder, console });
+const emulator = new FakeEmulator();
+const glue = 'async function PlatformEmscriptenDoSetWakeLock(state){if(state&&!RPE.sentinelPromise&&navigator?.wakeLock?.request){try{RPE.sentinelPromise=navigator.wakeLock.request("screen")}catch(e){}}else if(!state&&RPE.sentinelPromise){try{var sentinel=await RPE.sentinelPromise;sentinel.release()}catch(e){}RPE.sentinelPromise=null}}';
+const wasm = Uint8Array.of(0, 97, 115, 109);
+const worker = Uint8Array.of(1, 2, 3);
+const patched = emulator.initGameCore(new TextEncoder().encode(glue), wasm, worker);
+assert.notEqual(patched.js, glue);
+assert.equal(patched.wasm, wasm);
+assert.equal(patched.thread, worker);
+const original = Uint8Array.of(32);
+assert.equal(emulator.initGameCore(original, wasm, worker).js, original, 'unrelated core glue unchanged');
+const state = { sentinelPromise: null };
+let behavior = 'deny';
+let calls = 0;
+let releases = 0;
+const lock = { release: async () => { releases++; } };
+const denial = Object.assign(new Error('Permission was denied'), { name: 'NotAllowedError' });
+const unexpected = new Error('unexpected Wake Lock failure');
+const fakeNavigator = { wakeLock: { request(type) {
+  assert.equal(type, 'screen');
+  calls++;
+  if (behavior === 'deny') return Promise.reject(denial);
+  if (behavior === 'unexpected') return Promise.reject(unexpected);
+  return Promise.resolve(lock);
+} } };
+const execute = vm.runInNewContext(patched.js + ';PlatformEmscriptenDoSetWakeLock', {
+  RPE: state, navigator: fakeNavigator, console
+});
+await execute(true);
+assert.equal(state.sentinelPromise, null, 'denial must clear the pending request');
+assert.equal(calls, 1);
+behavior = 'grant';
+await execute(true);
+assert.equal(await state.sentinelPromise, lock, 'granted lock preserved');
+await execute(true);
+assert.equal(calls, 2, 'active lock is not requested twice');
+await execute(false);
+assert.equal(state.sentinelPromise, null);
+assert.equal(releases, 1, 'granted lock released by original lifecycle');
+behavior = 'unexpected';
+// The helper does not await the promise: attach the assertion immediately.
+const operation = execute(true);
+const rejected = state.sentinelPromise;
+await assert.rejects(rejected, error => error === unexpected);
+await operation;
+console.log('PASS: Wake Lock denied/granted/released/retry and unexpected error propagation.');

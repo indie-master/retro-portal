@@ -56,6 +56,36 @@ async function main() {
         });
         await page.goto(browserUrl);
         const card = page.locator('article.game-card').filter({ hasText: entry.title });
+        await card.waitFor({ state: 'visible', timeout: 15000 });
+        // Deterministically reproduce the presence update that previously
+        // detached a lazy-loading card during scrollIntoViewIfNeeded().
+        // Use the real event handler, then the real HTTP activity refresh.
+        const stability = await card.evaluate(async (article, id) => {
+          const image = article.querySelector('img');
+          const link = article.querySelector('.play-button');
+          const sameCard = () => article.isConnected &&
+            article.querySelector('img') === image &&
+            article.querySelector('.play-button') === link;
+          link.focus({ preventScroll: true });
+          const emit = count => window.dispatchEvent(new CustomEvent('arcade:presence', {
+            detail: { online: count, byGame: count ? { [id]: count } : {} }
+          }));
+          emit(2);
+          const created = article.querySelector('.playing-badge')?.textContent === '● 2 играет';
+          emit(3);
+          const updated = article.querySelector('.playing-badge')?.textContent === '● 3 играет';
+          emit(0);
+          const removed = !article.querySelector('.playing-badge');
+          const presencePreserved = sameCard() && document.activeElement === link;
+          await loadActivity();
+          const httpPreserved = sameCard() && document.activeElement === link;
+          return { created, updated, removed, presencePreserved, httpPreserved };
+        }, entry.id);
+        assert.deepEqual(stability, {
+          created: true, updated: true, removed: true,
+          presencePreserved: true, httpPreserved: true
+        }, 'Presence and HTTP activity must not replace catalog cards or lose focus');
+        console.log('PASS: live activity updates preserve cards, images and keyboard focus.');
         await card.scrollIntoViewIfNeeded();
         await card.locator('img').first().waitFor();
         await page.waitForFunction(title => {
@@ -147,6 +177,6 @@ async function main() {
 }
 
 main().catch(error => {
-  console.error(error.message);
+  console.error(error.stack || error.message);
   process.exitCode = 1;
 });
