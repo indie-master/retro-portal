@@ -151,27 +151,43 @@ async function checkProgram(page) {
   }
 }
 
+function installDeniedWakeLock() {
+  // Install an explicit test API on this page's navigator, even when
+  // headless WebKit does not expose a native WakeLock object. Do not rely
+  // on the native getter returning an object or on modifying its prototype.
+  const state = { nativeAvailable: typeof navigator.wakeLock?.request === 'function', reads: 0, denials: 0 };
+  const deniedLock = {
+    request(type) {
+      if (type !== 'screen') throw new Error('Unexpected Wake Lock type: ' + type);
+      state.denials++;
+      return Promise.reject(new DOMException('CI forced screen Wake Lock denial', 'NotAllowedError'));
+    }
+  };
+  Object.defineProperty(navigator, 'wakeLock', {
+    configurable: true,
+    get() { state.reads++; return deniedLock; }
+  });
+  window.rpWakeLockTest = state;
+  if (navigator.wakeLock !== deniedLock) throw new Error('Could not install deterministic Wake Lock test API');
+  console.log('RP_WAKE_LOCK_TEST_INSTALLED', JSON.stringify(state));
+}
+
 async function checkDisc(browser, game) {
   const { context, page, errors } = await setupPage(browser);
   const denyWakeLock = browserName === 'webkit' && game.format === 'chd';
+  const wakeLockMessages = [];
+  page.on('console', message => {
+    if (/RP_WAKE_LOCK_TEST_INSTALLED|Retro Portal: screen Wake Lock denied|Unrecognized RetroArch Wake Lock glue/.test(message.text())) {
+      wakeLockMessages.push(message.text());
+      console.log(message.text());
+    }
+  });
   try {
     if (denyWakeLock) {
       // The exact failure captured in CI: a real core attempts a screen
       // Wake Lock and the browser denies the optional permission.
       // Keep every guest execution and pageerror assertion enabled.
-      await page.addInitScript(() => {
-        window.rpWakeLockDenials = 0;
-        const lock = navigator.wakeLock;
-        if (!lock) return;
-        Object.defineProperty(lock, 'request', {
-          configurable: true,
-          value(type) {
-            if (type !== 'screen') throw new Error('Unexpected Wake Lock type: ' + type);
-            window.rpWakeLockDenials++;
-            return Promise.reject(new DOMException('CI forced screen Wake Lock denial', 'NotAllowedError'));
-          }
-        });
-      });
+      await page.addInitScript(installDeniedWakeLock);
     }
     // Cover the optional video-recording API being absent even on engines that normally expose it.
     if (browserName === 'chromium' && game.format === 'pbp') {
@@ -261,8 +277,12 @@ async function checkDisc(browser, game) {
     await tapControl(touch, 'PlayStation Cross button');
     await page.waitForFunction(() => window.testTouchValues.includes(1) && window.testTouchValues.includes(0), null, { timeout: 5000 });
     if (denyWakeLock) {
-      assert.ok(await page.evaluate(() => window.rpWakeLockDenials > 0),
-        'Actual PCSX-ReARMed must exercise the forced Wake Lock denial');
+      const wakeLock = await page.evaluate(() => window.rpWakeLockTest || null);
+      console.log('RP_WAKE_LOCK_TEST_RESULT', JSON.stringify({ state: wakeLock, messages: wakeLockMessages }));
+      assert.ok(wakeLock, 'Deterministic Wake Lock test API must be installed before the core starts');
+      assert.ok(wakeLock.denials > 0, 'Actual PCSX-ReARMed must exercise the forced Wake Lock denial');
+      assert.ok(wakeLockMessages.some(line => line.includes('Retro Portal: screen Wake Lock denied; continuing without it.')),
+        'The real mobile core glue must handle the asynchronous denial');
       console.log('PASS: real WebKit CHD guest and touch input survived denied Wake Lock.');
     }
     if (errors.length) console.error('PS1 permission diagnostics:', JSON.stringify(
