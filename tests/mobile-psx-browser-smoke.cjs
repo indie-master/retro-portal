@@ -42,6 +42,60 @@ async function setupPage(browser) {
   const context = await browser.newContext({ ...iphone, viewport: { width: 844, height: 390 } });
   const page = await context.newPage();
   const errors = [];
+  if (browserName === 'webkit') {
+    // Diagnostic-only: preserve rejection semantics and record the original
+    // API call site; do not prevent unhandledrejection or waive page errors.
+    await page.addInitScript(() => {
+      window.rpPermissionTrace = [];
+      window.rpTestPhase = 'navigation';
+      function record(api, error, caller) {
+        const entry = {
+          api, phase: window.rpTestPhase, name: error?.name,
+          message: error?.message, caller, stack: error?.stack,
+          activation: navigator.userActivation?.isActive ?? null
+        };
+        window.rpPermissionTrace.push(entry);
+        console.warn('RP_PERMISSION_TRACE', JSON.stringify(entry));
+      }
+      function trace(proto, method, label) {
+        const original = proto?.[method];
+        if (typeof original !== 'function') return;
+        try {
+          proto[method] = function (...args) {
+            const caller = new Error(label).stack;
+            let result;
+            try { result = Reflect.apply(original, this, args); }
+            catch (error) { record(label, error, caller); throw error; }
+            if (!result || typeof result.then !== 'function') return result;
+            return result.then(undefined, error => {
+              record(label, error, caller);
+              throw error;
+            });
+          };
+        } catch { /* Some native prototypes are immutable. */ }
+      }
+      for (const [proto, method, label] of [
+        [window.AudioContext?.prototype, 'resume', 'AudioContext.resume'],
+        [window.webkitAudioContext?.prototype, 'resume', 'webkitAudioContext.resume'],
+        [window.AudioContext?.prototype, 'suspend', 'AudioContext.suspend'],
+        [window.HTMLMediaElement?.prototype, 'play', 'HTMLMediaElement.play'],
+        [window.Element?.prototype, 'requestPointerLock', 'Element.requestPointerLock'],
+        [window.Element?.prototype, 'requestFullscreen', 'Element.requestFullscreen'],
+        [window.Element?.prototype, 'webkitRequestFullscreen', 'Element.webkitRequestFullscreen'],
+        [window.ScreenOrientation?.prototype, 'lock', 'ScreenOrientation.lock'],
+        [window.WakeLock?.prototype, 'request', 'WakeLock.request'],
+        [window.WakeLockSentinel?.prototype, 'release', 'WakeLockSentinel.release'],
+        [window.BaseAudioContext?.prototype, 'resume', 'BaseAudioContext.resume'],
+        [window.AudioContext?.prototype, 'close', 'AudioContext.close']
+      ]) trace(proto, method, label);
+      window.addEventListener('unhandledrejection', event => {
+        record('unhandledrejection', event.reason, null);
+      });
+    });
+    page.on('console', message => {
+      if (message.text().startsWith('RP_PERMISSION_TRACE')) console.log(message.text());
+    });
+  }
   page.on('pageerror', error => errors.push(error.stack || error.message));
   return { context, page, errors };
 }
@@ -169,9 +223,12 @@ async function checkDisc(browser, game) {
     }
     assert.ok(ranges.filter(item => item.status() === 206).length >= 2);
     assert.equal(offset, game.rom.length, 'all disc bytes must arrive in validated 206 responses');
+    await page.evaluate(() => { window.rpTestPhase = 'audio activation'; });
     const resume = page.getByRole('button', { name: 'Продолжить игру' });
     if (await resume.isVisible()) await resumeAudio(page, resume, { allowAutomatic: true });
+    await page.evaluate(() => { window.rpTestPhase = 'guest frame sampling'; });
     await checkProgram(page);
+    await page.evaluate(() => { window.rpTestPhase = 'touch input'; });
     const touch = page.locator('#game .b_cross').first();
     await page.evaluate(() => {
       const manager = window.EJS_emulator.gameManager;
@@ -184,6 +241,8 @@ async function checkDisc(browser, game) {
     });
     await tapControl(touch, 'PlayStation Cross button');
     await page.waitForFunction(() => window.testTouchValues.includes(1) && window.testTouchValues.includes(0), null, { timeout: 5000 });
+    if (errors.length) console.error('PS1 permission diagnostics:', JSON.stringify(
+      await page.evaluate(() => window.rpPermissionTrace || [])));
     assert.deepEqual(errors, [], errors.join('\n'));
     console.log(`${browserName}: real PCSX-ReARMed streamed and executed ${game.format.toUpperCase()} (${game.rom.length} bytes).`);
   } finally {
@@ -196,23 +255,57 @@ async function checkPause(browser) {
   try {
     await page.goto(new URL('/game.html?id=tank-battle', base).href);
     await page.waitForFunction(() => window.EJS_emulator?.started, null, { timeout: 45_000 });
+    console.log(`${browserName}: Mega Drive started, preparing audio suspension`);
+    await page.evaluate(() => { window.rpTestPhase = 'Mega Drive initial audio'; });
+    const initialPrompt = page.getByRole('button', { name: 'Продолжить игру' });
+    if (await initialPrompt.isVisible()) await resumeAudio(page, initialPrompt, { allowAutomatic: true });
+    // Do not request suspension of a context that was never allowed to run.
+    // The pinned mobile adapter can show a prompt when WebKit denies autoplay.
+    await page.evaluate(() => window.EJS_emulator.checkStarted());
+    if (await initialPrompt.isVisible()) await resumeAudio(page, initialPrompt, { allowAutomatic: true });
+    await page.waitForFunction(() => window.EJS_emulator.Module.AL.currentCtx.audioCtx.state === 'running',
+      null, { timeout: 10000 });
     await page.evaluate(async () => {
+      window.rpTestPhase = 'Mega Drive audio suspension';
       const emulator = window.EJS_emulator;
-      await emulator.Module.AL.currentCtx.audioCtx.suspend();
+      const audio = emulator.Module.AL.currentCtx.audioCtx;
+      let timer;
+      try {
+        await Promise.race([audio.suspend(), new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Audio suspension timed out: ' + audio.state)), 8000);
+        })]);
+      } finally { clearTimeout(timer); }
+      if (audio.state !== 'suspended') throw new Error('Audio suspension not observed: ' + audio.state);
       emulator.checkStarted();
     });
+    console.log(`${browserName}: Mega Drive audio suspended`);
     const resume = page.getByRole('button', { name: 'Продолжить игру' });
     await resume.waitFor();
     assert.doesNotMatch(await page.locator('#game').innerText(), /undefined|Click to resume Emulator/);
+    await page.evaluate(() => { window.rpTestPhase = 'Mega Drive explicit resume'; });
     await resumeAudio(page, resume);
-    await page.evaluate(() => window.EJS_emulator.menu.open(true));
+    console.log(`${browserName}: Mega Drive audio resumed`);
+    await page.evaluate(() => { window.rpTestPhase = 'Mega Drive pause/unpause'; window.EJS_emulator.menu.open(true); });
     await tapControl(page.locator('.ejs_menu_bar button').filter({ hasText: /^Пауза$/ }).first(), 'Pause Mega Drive');
     assert.equal(await page.evaluate(() => window.EJS_emulator.paused), true);
     await tapControl(page.locator('.ejs_menu_bar button').filter({ hasText: /^Играть$/ }).first(), 'Unpause Mega Drive');
     assert.equal(await page.evaluate(() => window.EJS_emulator.paused), false);
+    console.log(`${browserName}: Mega Drive pause/unpause passed`);
+    await page.evaluate(() => { window.rpTestPhase = 'Mega Drive fullscreen'; });
     await tapControl(page.locator('#fullscreenGame'), 'Activate fullscreen');
     await page.waitForFunction(() => document.fullscreenElement ||
-      document.webkitFullscreenElement || document.body.classList.contains('player-fullscreen-fallback'));
+      document.webkitFullscreenElement || document.body.classList.contains('player-fullscreen-fallback'), null, { timeout: 10000 });
+    const exit = page.locator('#gameFrame > #fullscreenExit');
+    await exit.waitFor({ state: 'visible', timeout: 5000 });
+    assert.equal(await exit.evaluate(button => {
+      const r = button.getBoundingClientRect();
+      return button.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+    }), true, 'Fullscreen exit must receive real pointer input');
+    await tapControl(exit, 'Exit fullscreen');
+    await page.waitForFunction(() => !document.fullscreenElement && !document.webkitFullscreenElement &&
+      !document.body.classList.contains('player-fullscreen-fallback'), null, { timeout: 10000 });
+    await exit.waitFor({ state: 'hidden', timeout: 5000 });
+    if (errors.length) console.error('Mega Drive permission diagnostics:', JSON.stringify(await page.evaluate(() => window.rpPermissionTrace || [])));
     assert.deepEqual(errors, [], errors.join('\n'));
     console.log(`${browserName}: localized Mega Drive audio overlay, touch pause/resume and fullscreen passed.`);
   } finally {
@@ -225,9 +318,10 @@ async function main() {
   const games = await installFixtures();
   const engine = { chromium, webkit }[browserName];
   assert.ok(engine, 'Use chromium or webkit');
-  const browser = await engine.launch(browserName === 'chromium'
+  const launch = () => engine.launch(browserName === 'chromium'
     ? { executablePath: process.env.CHROMIUM_EXECUTABLE || undefined, args: ['--disable-dev-shm-usage'] }
     : {});
+  const browser = await launch();
   try {
     for (const game of games) {
       try {
@@ -236,13 +330,18 @@ async function main() {
         throw new Error(`${browserName} ${game.format}: ${error.message}`, { cause: error });
       }
     }
-    try {
-      await checkPause(browser);
-    } catch (error) {
-      throw new Error(`${browserName} Mega Drive controls: ${error.message}`, { cause: error });
-    }
   } finally {
     await browser.close();
+  }
+  // The Mega Drive audio/fullscreen scenario gets a clean browser process,
+  // independent of PS1 context/audio teardown on Linux WebKit.
+  const controlsBrowser = await launch();
+  try {
+    await checkPause(controlsBrowser);
+  } catch (error) {
+    throw new Error(`${browserName} Mega Drive controls: ${error.message}`, { cause: error });
+  } finally {
+    await controlsBrowser.close();
   }
 }
 

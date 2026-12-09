@@ -5,6 +5,7 @@ const system = document.querySelector('#gameSystem');
 const notice = document.querySelector('#playerNotice');
 const frame = document.querySelector('#gameFrame');
 const fullscreenButton = document.querySelector('#fullscreenGame');
+const fullscreenExit = document.querySelector('#fullscreenExit');
 const controlsButton = document.querySelector('#controlsOpen');
 const gamepadNotice = document.querySelector('#gamepadNotice');
 const controlsGamepadStatus = document.querySelector('#controlsGamepadStatus');
@@ -50,8 +51,11 @@ async function toggleFullscreen() {
   if (fullscreenElement()) {
     try {
       if (document.exitFullscreen) await document.exitFullscreen();
-      else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
-    } catch {}
+      else if (document.webkitExitFullscreen) await document.webkitExitFullscreen();
+    } catch (error) {
+      console.info('Could not exit native fullscreen.', error?.message || error);
+    }
+    syncFullscreenButton();
     return;
   }
   try {
@@ -63,6 +67,7 @@ async function toggleFullscreen() {
       if (!fullscreenElement()) throw new Error('WebKit fullscreen request was ignored');
     }
     else throw new Error('Fullscreen API unavailable');
+    syncFullscreenButton();
     await lockLandscape();
   } catch (error) {
     console.info('Native fullscreen unavailable; using viewport fallback.', error?.message || error);
@@ -73,11 +78,17 @@ async function toggleFullscreen() {
 function syncFullscreenButton() {
   const active = Boolean(fullscreenElement()) || document.body.classList.contains('player-fullscreen-fallback');
   if (fullscreenButton) fullscreenButton.textContent = active ? '⤢ ВЫЙТИ ИЗ ЭКРАНА' : '⛶ ПОЛНЫЙ ЭКРАН';
+  // Native fullscreen only exposes descendants of its element. Keep the
+  // exit action inside the player, never behind its canvas or top layer.
+  const ownFullscreen = fullscreenElement() === frame || document.body.classList.contains('player-fullscreen-fallback');
+  if (fullscreenExit) fullscreenExit.hidden = !ownFullscreen;
   document.body.classList.toggle('player-fullscreen', active);
   if (!active) unlockOrientation();
 }
 
 fullscreenButton?.addEventListener('click', toggleFullscreen);
+fullscreenExit?.addEventListener('click', toggleFullscreen);
+fullscreenExit?.addEventListener('touchstart', event => event.stopPropagation(), { passive: true });
 controlsButton?.addEventListener('click', () => loadedGame && window.RetroControls?.open(loadedGame));
 window.addEventListener('retro:emulator-error', ({ detail }) => {
   runtimeStarted = false;
