@@ -169,7 +169,7 @@ async function checkGuestFrame(page, expectedElf) {
       core: emulator.getCore(), started: emulator.started, paused: emulator.paused,
       isolated: window.crossOriginIsolated, webgl2: emulator.webgl2Enabled,
       filename: emulator.fileName,
-      bytes: Array.from(fs.readFile('/' + emulator.fileName.replace(/^\\/+/, ''))),
+      bytes: Array.from(fs.readFile(emulator.fileName.startsWith('/') ? emulator.fileName : '/' + emulator.fileName)),
       frame: emulator.gameManager.functions.getFrameNum()
     };
   });
