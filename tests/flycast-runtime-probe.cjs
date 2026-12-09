@@ -48,7 +48,8 @@ function configureProbe() {
     webgl2Enabled: 'enabled', ejs_threads: 'disabled',
     ...(guest ? {
       reicast_hle_bios: 'enabled', reicast_boot_to_bios: 'disabled',
-      reicast_threaded_rendering: 'disabled', reicast_internal_resolution: '640x480'
+      reicast_threaded_rendering: 'disabled', reicast_internal_resolution: '640x480',
+      reicast_emulate_framebuffer: 'enabled', reicast_cable_type: 'VGA'
     } : {})
   };
   window.EJS_biosUrl = '';
@@ -60,6 +61,9 @@ function configureProbe() {
   window.EJS_ready = () => {
     const emulator = window.EJS_emulator;
     if (guest) {
+      // Enable the pinned frontend's existing verbose logging, while keeping
+      // its normal minified loader and game start path.
+      emulator.debug = true;
       // Do not intercept downloadFiles/startGame/callMain on this path.
       // The pinned frontend must load the ELF and run the real guest.
       emulator.on('start', () => {
@@ -161,6 +165,43 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+async function guestDiagnostics(page) {
+  return page.evaluate(() => {
+    const e = window.EJS_emulator;
+    if (!e?.Module || !e.gameManager) return { available: false };
+    const m = e.Module;
+    const hex = n => '0x' + (n >>> 0).toString(16).padStart(8, '0');
+    const read = address => hex(m._wasm_mem_read32(address));
+    const canvas = e.canvas;
+    const rect = canvas.getBoundingClientRect();
+    const registers = {};
+    const addresses = {
+      FB_R_CTRL: 0xA05F8044, FB_R_SOF1: 0xA05F8050,
+      FB_R_SOF2: 0xA05F8054, FB_R_SIZE: 0xA05F805C,
+      SPG_CONTROL: 0xA05F80D0, SPG_LOAD: 0xA05F80D8,
+      VO_CONTROL: 0xA05F80E8
+    };
+    // These are actual reads from the emulated address space, never writes.
+    // The exported read helper charges guest memory cycles; use it only
+    // after pixel sampling, not in the rendering or instruction loop.
+    for (const [name, address] of Object.entries(addresses)) {
+      registers[name] = read(address);
+    }
+    const rowBytes = 640 * 2;
+    const vram = [0, 120 * rowBytes, 360 * rowBytes, 480 * rowBytes - 4]
+      .map(offset => ({ offset, word: read(0xA5000000 + offset) }));
+    const options = String(e.gameManager.getCoreOptions() || '').split('\n')
+      .filter(line => /emulate_framebuffer|cable_type|internal_resolution|hle_bios/i.test(line));
+    return {
+      frame: e.gameManager.getFrameNum(), marker: read(0x8C020000),
+      registers, vram, options, memoryBytes: m.HEAPU8?.byteLength ?? null,
+      canvas: { width: canvas.width, height: canvas.height,
+        cssWidth: rect.width, cssHeight: rect.height, count: document.querySelectorAll('#game canvas').length },
+      started: e.started, paused: e.paused
+    };
+  });
+}
+
 async function checkGuestFrame(page, expectedElf) {
   const runtime = await page.evaluate(() => {
     const emulator = window.EJS_emulator;
@@ -179,11 +220,14 @@ async function checkGuestFrame(page, expectedElf) {
   assert.equal(runtime.isolated, true);
   assert.equal(runtime.webgl2, true);
   assert.deepEqual(Buffer.from(runtime.bytes), expectedElf);
-  const canvas = page.locator('#game canvas').first();
-  let sampled;
+  const canvas = page.locator('#game canvas.ejs_canvas');
+  assert.equal(await canvas.count(), 1, 'Expected exactly one actual EmulatorJS display canvas');
+  let sampled, matched = false;
   // Read actual composited pixels instead of inspecting the emulated RAM or
   // trusting the start event. Never paint the test colors from host JS.
-  for (let attempt = 0; attempt < 30; attempt++) {
+  // A bounded 30-second wall-clock window, including screenshot overhead.
+  const deadline = Date.now() + 30000;
+  while (Date.now() < deadline) {
     const screenshot = await canvas.screenshot({ timeout: 5000 });
     sampled = await page.evaluate(async base64 => {
       const image = new Image();
@@ -192,7 +236,7 @@ async function checkGuestFrame(page, expectedElf) {
       const sample = document.createElement('canvas');
       sample.width = image.width;
       sample.height = image.height;
-      const ctx = sample.getContext('2d');
+      const ctx = sample.getContext('2d', { willReadFrequently: true });
       ctx.drawImage(image, 0, 0);
       const points = [0.25, 0.75].map(y => Array.from(ctx.getImageData(
         Math.floor(image.width * 0.5), Math.floor(image.height * y), 1, 1).data));
@@ -201,10 +245,13 @@ async function checkGuestFrame(page, expectedElf) {
     const [top, bottom] = sampled.points;
     const green = top[1] > 170 && top[0] < 80 && top[2] < 80;
     const magenta = bottom[0] > 170 && bottom[1] < 80 && bottom[2] > 170;
-    if (green && magenta) break;
-    if (attempt === 29) assert.fail('SH4 framebuffer signature absent: ' + JSON.stringify(sampled));
+    if (green && magenta) { matched = true; break; }
     await new Promise(resolve => setTimeout(resolve, 250));
   }
+  const diagnostics = await guestDiagnostics(page);
+  console.log('FLYCAST_GUEST_DIAGNOSTICS', JSON.stringify({ firstFrame: runtime.frame, sampled, ...diagnostics }));
+  assert.equal(diagnostics.marker, '0x52504443', 'Guest did not finish both framebuffer loops');
+  assert.equal(matched, true, 'SH4 framebuffer signature absent: ' + JSON.stringify(sampled));
   await page.waitForFunction(previous =>
     window.EJS_emulator.gameManager.functions.getFrameNum() > previous,
   runtime.frame, { timeout: 15000 });
@@ -230,10 +277,14 @@ async function main() {
       args: ['--disable-dev-shm-usage', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader']
     });
     const page = await browser.newPage();
-    const errors = [], external = [], packages = [], sentinel = [], guests = [];
+    const errors = [], external = [], packages = [], sentinel = [], guests = [], trace = [];
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', msg => {
-      if (['warning', 'error'].includes(msg.type())) console.log('browser:', msg.text().slice(0, 1000));
+      const line = msg.text().slice(0, 1600);
+      if (guest && /libretro|REIOS|renderer|retro_load_game|shader|GL_VERSION|wasm.*jit|framebuffer|reicast_emulate_framebuffer/i.test(line)) {
+        if (trace.length < 100) trace.push(line);
+      }
+      if (['warning', 'error'].includes(msg.type())) console.log('browser:', line);
     });
     page.on('request', request => {
       if (request.url().endsWith('/probe/no-game.chd')) sentinel.push(request.url());
@@ -276,7 +327,13 @@ async function main() {
       assert.equal(result.status, 'guest-started', result.error || result.progress);
       assert.equal(result.failedToStart, false);
       assert.ok(guests.includes(200), 'The original guest ELF must be fetched');
-      await checkGuestFrame(page, await fs.readFile(guestFile));
+      try {
+        await checkGuestFrame(page, await fs.readFile(guestFile));
+      } catch (error) {
+        console.error('FLYCAST_GUEST_TRACE', JSON.stringify(trace));
+        console.error('FLYCAST_GUEST_FAILURE_STATE', JSON.stringify(await guestDiagnostics(page).catch(e => ({ error: String(e) }))));
+        throw error;
+      }
       assert.ok(packages.includes(200));
       assert.deepEqual(sentinel, []);
       assert.deepEqual(external, []);

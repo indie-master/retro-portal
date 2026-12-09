@@ -70,16 +70,19 @@ jobs:
           ./scripts/install-emulatorjs.sh 4.2.3
 
           check() {
-            local name="$1" log="$RUNNER_TEMP/retro-browser-check.log"
+            local name="$1" log="$RUNNER_TEMP/retro-browser-check-$1.log"
             shift
-            if ! "$@" >"$log" 2>&1; then
-              cat "$log"
+            echo "===== BEGIN $name ====="
+            # Preserve the command exit status through tee and provide live
+            # output. A hung browser must fail, not consume the full job.
+            set -o pipefail
+            if ! timeout --kill-after=15s 8m "$@" 2>&1 | tee "$log"; then
               detail="$(awk '/Error|assert|failed|not found|Diagnostic/ { print; if (++n == 3) exit }' "$log" | cut -c1-750 | paste -sd ' ' -)"
               detail="${detail//%/%25}"
               echo "::error title=$name::${detail:-Check the job output.}"
               return 1
             fi
-            cat "$log"
+            echo "===== PASS $name ====="
           }
 
           cat >.env <<EOF
@@ -95,8 +98,9 @@ jobs:
           MAX_UPLOAD_BYTES=2147483648
           EOF
 
+          WEBKIT_CONTAINER="rp-ci-webkit-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          trap 'docker rm -f "$WEBKIT_CONTAINER" >/dev/null 2>&1 || true; docker compose logs --tail=120 || true; docker compose down -v || true' EXIT
           docker compose up -d --build
-          trap 'docker compose logs --tail=120 || true; docker compose down -v || true' EXIT
 
           for i in $(seq 1 40); do
             curl -fsS http://127.0.0.1:18091/healthz >/dev/null && break
@@ -114,7 +118,7 @@ jobs:
           # Run the identical WebKit test in the prebuilt browser environment.
           # Linux host networking retains the existing loopback-only portal.
           # Use the runner UID/GID to preserve catalog and token permissions.
-          check psx-webkit docker run --rm --init --network host \
+          check psx-webkit docker run --rm --init --network host --name "$WEBKIT_CONTAINER" \
             --add-host retro.localhost:127.0.0.1 \
             --user "$(id -u):$(id -g)" -e HOME=/tmp \
             -e NODE_PATH=/opt/retro-playwright/node_modules \

@@ -52,10 +52,31 @@ jobs:
           export FLYCAST_PROBE_DIR="$RUNNER_TEMP/flycast-probe"
           export CHROMIUM_EXECUTABLE="$(command -v google-chrome)"
           node tests/flycast-runtime-probe.cjs
+      # Cache only the disposable, strictly linked package from this same PR.
+      # Never use fallback keys or share an executable cache with external PRs.
+      - name: Restore exact Flycast source-build cache
+        id: flycast-cache
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/flycast-rebuilt
+          key: rp-flycast-probe-v1-${{ runner.os }}-${{ runner.arch }}-pr${{ github.event.pull_request.number }}-${{ hashFiles('scripts/build-flycast-probe.sh') }}
       - name: Build a strict-link Flycast candidate from pinned sources
+        if: steps.flycast-cache.outputs.cache-hit != 'true'
         timeout-minutes: 35
         run: |
           bash scripts/build-flycast-probe.sh "$RUNNER_TEMP/flycast-rebuilt"
+          cd "$RUNNER_TEMP/flycast-rebuilt"
+          sha256sum flycast-wasm.data flycast.json SHA256SUMS > PACKAGE.SHA256
+      - name: Verify the exact rebuilt package before browser execution
+        run: |
+          cd "$RUNNER_TEMP/flycast-rebuilt"
+          sha256sum --strict -c PACKAGE.SHA256
+          7z t flycast-wasm.data
+          verify="$(mktemp -d "$RUNNER_TEMP/flycast-verify.XXXXXX")"
+          trap 'rm -rf -- "$verify"' EXIT
+          7z x -y "-o$verify" flycast-wasm.data flycast_libretro.js flycast_libretro.wasm >/dev/null
+          (cd "$verify"; sha256sum --strict -c "$RUNNER_TEMP/flycast-rebuilt/SHA256SUMS")
       - name: Initialize rebuilt Flycast WASM through EmulatorJS
         timeout-minutes: 3
         run: |
@@ -63,6 +84,14 @@ jobs:
           export FLYCAST_PROBE_DIR="$RUNNER_TEMP/flycast-rebuilt"
           export CHROMIUM_EXECUTABLE="$(command -v google-chrome)"
           node tests/flycast-runtime-probe.cjs
+      # Save immediately after real initialization, even if the later guest
+      # rendering test fails. No production artifact is published.
+      - name: Save verified Flycast feasibility package
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && steps.flycast-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/flycast-rebuilt
+          key: ${{ steps.flycast-cache.outputs.cache-primary-key }}
       - name: Execute original SH4 ELF and verify framebuffer
         timeout-minutes: 5
         run: |
