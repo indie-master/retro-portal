@@ -119,6 +119,7 @@ jobs:
           # Linux host networking retains the existing loopback-only portal.
           # Use the runner UID/GID to preserve catalog and token permissions.
           check psx-webkit docker run --rm --init --network host --name "$WEBKIT_CONTAINER" \
+            --shm-size=512m -e LIBGL_ALWAYS_SOFTWARE=1 -e GALLIUM_DRIVER=llvmpipe \
             --add-host retro.localhost:127.0.0.1 \
             --user "$(id -u):$(id -g)" -e HOME=/tmp \
             -e NODE_PATH=/opt/retro-playwright/node_modules \

@@ -82,7 +82,11 @@ async function setupPage(browser) {
         [window.Element?.prototype, 'requestPointerLock', 'Element.requestPointerLock'],
         [window.Element?.prototype, 'requestFullscreen', 'Element.requestFullscreen'],
         [window.Element?.prototype, 'webkitRequestFullscreen', 'Element.webkitRequestFullscreen'],
-        [window.ScreenOrientation?.prototype, 'lock', 'ScreenOrientation.lock']
+        [window.ScreenOrientation?.prototype, 'lock', 'ScreenOrientation.lock'],
+        [window.WakeLock?.prototype, 'request', 'WakeLock.request'],
+        [window.WakeLockSentinel?.prototype, 'release', 'WakeLockSentinel.release'],
+        [window.BaseAudioContext?.prototype, 'resume', 'BaseAudioContext.resume'],
+        [window.AudioContext?.prototype, 'close', 'AudioContext.close']
       ]) trace(proto, method, label);
       window.addEventListener('unhandledrejection', event => {
         record('unhandledrejection', event.reason, null);
@@ -251,23 +255,50 @@ async function checkPause(browser) {
   try {
     await page.goto(new URL('/game.html?id=tank-battle', base).href);
     await page.waitForFunction(() => window.EJS_emulator?.started, null, { timeout: 45_000 });
+    console.log(`${browserName}: Mega Drive started, preparing audio suspension`);
+    await page.evaluate(() => { window.rpTestPhase = 'Mega Drive initial audio'; });
+    const initialPrompt = page.getByRole('button', { name: 'Продолжить игру' });
+    if (await initialPrompt.isVisible()) await resumeAudio(page, initialPrompt, { allowAutomatic: true });
+    // Do not request suspension of a context that was never allowed to run.
+    // The pinned mobile adapter can show a prompt when WebKit denies autoplay.
+    await page.evaluate(() => window.EJS_emulator.checkStarted());
+    if (await initialPrompt.isVisible()) await resumeAudio(page, initialPrompt, { allowAutomatic: true });
+    await page.waitForFunction(() => window.EJS_emulator.Module.AL.currentCtx.audioCtx.state === 'running',
+      null, { timeout: 10000 });
     await page.evaluate(async () => {
+      window.rpTestPhase = 'Mega Drive audio suspension';
       const emulator = window.EJS_emulator;
-      await emulator.Module.AL.currentCtx.audioCtx.suspend();
+      const audio = emulator.Module.AL.currentCtx.audioCtx;
+      let timer;
+      try {
+        await Promise.race([audio.suspend(), new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Audio suspension timed out: ' + audio.state)), 8000);
+        })]);
+      } finally { clearTimeout(timer); }
+      if (audio.state !== 'suspended') throw new Error('Audio suspension not observed: ' + audio.state);
       emulator.checkStarted();
     });
+    console.log(`${browserName}: Mega Drive audio suspended`);
     const resume = page.getByRole('button', { name: 'Продолжить игру' });
     await resume.waitFor();
     assert.doesNotMatch(await page.locator('#game').innerText(), /undefined|Click to resume Emulator/);
+    await page.evaluate(() => { window.rpTestPhase = 'Mega Drive explicit resume'; });
     await resumeAudio(page, resume);
-    await page.evaluate(() => window.EJS_emulator.menu.open(true));
+    console.log(`${browserName}: Mega Drive audio resumed`);
+    await page.evaluate(() => { window.rpTestPhase = 'Mega Drive pause/unpause'; window.EJS_emulator.menu.open(true); });
     await tapControl(page.locator('.ejs_menu_bar button').filter({ hasText: /^Пауза$/ }).first(), 'Pause Mega Drive');
     assert.equal(await page.evaluate(() => window.EJS_emulator.paused), true);
     await tapControl(page.locator('.ejs_menu_bar button').filter({ hasText: /^Играть$/ }).first(), 'Unpause Mega Drive');
     assert.equal(await page.evaluate(() => window.EJS_emulator.paused), false);
+    console.log(`${browserName}: Mega Drive pause/unpause passed`);
+    await page.evaluate(() => { window.rpTestPhase = 'Mega Drive fullscreen'; });
     await tapControl(page.locator('#fullscreenGame'), 'Activate fullscreen');
     await page.waitForFunction(() => document.fullscreenElement ||
-      document.webkitFullscreenElement || document.body.classList.contains('player-fullscreen-fallback'));
+      document.webkitFullscreenElement || document.body.classList.contains('player-fullscreen-fallback'), null, { timeout: 10000 });
+    await tapControl(page.locator('#fullscreenGame'), 'Exit fullscreen');
+    await page.waitForFunction(() => !document.fullscreenElement && !document.webkitFullscreenElement &&
+      !document.body.classList.contains('player-fullscreen-fallback'), null, { timeout: 10000 });
+    if (errors.length) console.error('Mega Drive permission diagnostics:', JSON.stringify(await page.evaluate(() => window.rpPermissionTrace || [])));
     assert.deepEqual(errors, [], errors.join('\n'));
     console.log(`${browserName}: localized Mega Drive audio overlay, touch pause/resume and fullscreen passed.`);
   } finally {
@@ -280,9 +311,10 @@ async function main() {
   const games = await installFixtures();
   const engine = { chromium, webkit }[browserName];
   assert.ok(engine, 'Use chromium or webkit');
-  const browser = await engine.launch(browserName === 'chromium'
+  const launch = () => engine.launch(browserName === 'chromium'
     ? { executablePath: process.env.CHROMIUM_EXECUTABLE || undefined, args: ['--disable-dev-shm-usage'] }
     : {});
+  const browser = await launch();
   try {
     for (const game of games) {
       try {
@@ -291,13 +323,18 @@ async function main() {
         throw new Error(`${browserName} ${game.format}: ${error.message}`, { cause: error });
       }
     }
-    try {
-      await checkPause(browser);
-    } catch (error) {
-      throw new Error(`${browserName} Mega Drive controls: ${error.message}`, { cause: error });
-    }
   } finally {
     await browser.close();
+  }
+  // The Mega Drive audio/fullscreen scenario gets a clean browser process,
+  // independent of PS1 context/audio teardown on Linux WebKit.
+  const controlsBrowser = await launch();
+  try {
+    await checkPause(controlsBrowser);
+  } catch (error) {
+    throw new Error(`${browserName} Mega Drive controls: ${error.message}`, { cause: error });
+  } finally {
+    await controlsBrowser.close();
   }
 }
 

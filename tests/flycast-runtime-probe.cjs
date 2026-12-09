@@ -197,7 +197,10 @@ async function guestDiagnostics(page) {
       registers, vram, options, memoryBytes: m.HEAPU8?.byteLength ?? null,
       canvas: { width: canvas.width, height: canvas.height,
         cssWidth: rect.width, cssHeight: rect.height, count: document.querySelectorAll('#game canvas').length },
-      started: e.started, paused: e.paused
+      started: e.started, paused: e.paused,
+      loopTrace: m.rpLoopTrace ?? null, coreTrace: m.rpCoreTrace ?? null,
+      documentHidden: document.hidden, visibility: document.visibilityState,
+      audioContext: m.AL?.currentCtx?.audioCtx?.state ?? null
     };
   });
 }
@@ -250,6 +253,7 @@ async function checkGuestFrame(page, expectedElf) {
   }
   const diagnostics = await guestDiagnostics(page);
   console.log('FLYCAST_GUEST_DIAGNOSTICS', JSON.stringify({ firstFrame: runtime.frame, sampled, ...diagnostics }));
+  assert.ok(diagnostics.options.some(line => line.includes('reicast_emulate_framebuffer|enabled;')), 'Full framebuffer core option was not registered/applied');
   assert.equal(diagnostics.marker, '0x52504443', 'Guest did not finish both framebuffer loops');
   assert.equal(matched, true, 'SH4 framebuffer signature absent: ' + JSON.stringify(sampled));
   await page.waitForFunction(previous =>
@@ -281,7 +285,7 @@ async function main() {
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', msg => {
       const line = msg.text().slice(0, 1600);
-      if (guest && /libretro|REIOS|renderer|retro_load_game|shader|GL_VERSION|wasm.*jit|framebuffer|reicast_emulate_framebuffer/i.test(line)) {
+      if (guest && /libretro|REIOS|renderer|retro_load_game|shader|GL_VERSION|wasm.*jit|framebuffer|reicast_emulate_framebuffer|runloop|audio|core options|environ|context_reset|failed|error|shutdown/i.test(line)) {
         if (trace.length < 100) trace.push(line);
       }
       if (['warning', 'error'].includes(msg.type())) console.log('browser:', line);

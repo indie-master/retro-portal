@@ -84,6 +84,61 @@ export STUBS="$work/port/build/flycast_stubs.o"
 export GL_OVERRIDE="$work/port/build/gl_override.js"
 export OUT_DIR="$work/out"
 
+# Correct a confirmed ABI defect in the pinned RetroArch frontend:
+# get_core_options() returns a pointer to a local VLA. EJS 4.2.3 calls
+# this legacy function via cwrap; retain a stable buffer until the next call.
+# Add bounded first-frame diagnostics without changing emulation scheduling.
+python3 - "$EJS_RA/runloop.c" "$EJS_RA/retroarch.c" "$SOURCE_DIR/shell/libretro/libretro.cpp" <<'PY'
+import sys
+from pathlib import Path
+runloop, frontend, core = map(Path, sys.argv[1:])
+
+def once(s, old, new):
+    if s.count(old) != 1:
+        raise SystemExit("Unexpected pinned source: " + old)
+    return s.replace(old, new)
+
+s = runloop.read_text()
+begin = s.index("char* get_core_options(void)")
+end = s.index("char* get_core_options_json(void)", begin)
+fn = s[begin:end]
+fn = once(fn, "    int o = 0;", "    static char *rv = NULL;\n    int o = 0;\n    if (!runloop_st->core_options) return \"\";")
+fn = once(fn, "    char rv[size];\n    memset(rv, '\\0', sizeof(rv));",
+          "    char *next = (char *)realloc(rv, (size_t)size);\n"
+          "    if (!next) return \"\";\n"
+          "    rv = next;\n    memset(rv, '\\0', (size_t)size);")
+runloop.write_text(s[:begin] + fn + s[end:])
+
+s = frontend.read_text()
+begin = s.index("void emscripten_mainloop(void)\n{")
+end = s.index("\n#ifdef EMULATORJS\n", s.index("emscripten_force_exit(0);", begin))
+fn = s[begin:end]
+fn = once(fn, "void emscripten_mainloop(void)\n{",
+          "void emscripten_mainloop(void)\n{\n"
+          "   EM_ASM({ var t = Module.rpLoopTrace || (Module.rpLoopTrace = {}); t.enter = (t.enter || 0) + 1; });")
+fn = once(fn, "       EJS_MAINLOOP_PAUSED = true;\n       return;", "       EJS_MAINLOOP_PAUSED = true;\n       EM_ASM({ Module.rpLoopTrace.paused = true; });\n       return;") if "       EJS_MAINLOOP_PAUSED = true;\n       return;" in fn else once(fn, "      EJS_MAINLOOP_PAUSED = true;\n      return;", "      EJS_MAINLOOP_PAUSED = true;\n      EM_ASM({ Module.rpLoopTrace.paused = true; });\n      return;")
+fn = once(fn, "   if (platform_emscripten_should_drop_iter())\n      return;",
+          "   if (platform_emscripten_should_drop_iter()) {\n"
+          "      EM_ASM({ var t = Module.rpLoopTrace; t.dropped = (t.dropped || 0) + 1; });\n"
+          "      return;\n   }")
+fn = once(fn, "   if (rwebaudio_external_block())\n      return;",
+          "   if (rwebaudio_external_block()) {\n"
+          "      EM_ASM({ var t = Module.rpLoopTrace; t.audioBlocked = (t.audioBlocked || 0) + 1; });\n"
+          "      return;\n   }")
+fn = once(fn, "   ret = runloop_iterate();", "   EM_ASM({ var t = Module.rpLoopTrace; t.iterate = (t.iterate || 0) + 1; });\n"
+          "   ret = runloop_iterate();\n"
+          "   EM_ASM({ var t = Module.rpLoopTrace; t.returned = (t.returned || 0) + 1; t.lastReturn = $0; }, ret);")
+frontend.write_text(s[:begin] + fn + s[end:])
+
+s = core.read_text()
+s = once(s, "void retro_run()\n{",
+         "void retro_run()\n{\n#ifdef __EMSCRIPTEN__\n"
+         "\tEM_ASM({ var t = Module.rpCoreTrace || (Module.rpCoreTrace = {}); t.run = (t.run || 0) + 1; t.pc = $0 >>> 0; }, Sh4cntx.pc);\n#endif")
+core.write_text(s)
+PY
+git -C "$EJS_RA" diff --check -- runloop.c retroarch.c
+git -C "$SOURCE_DIR" diff --check -- shell/libretro/libretro.cpp
+
 # Compile the complete object prerequisite list directly. Do not ignore a
 # failed RetroArch make merely because its final standalone link normally
 # expects an external libretro archive.
@@ -116,6 +171,10 @@ def replace(old, new):
 replace('  -DUSE_GLES=ON \\', '  -DUSE_GLES=ON \\\n  -DUSE_HOST_LIBZIP=OFF \\')
 replace('emmake make -j"$(nproc)"', 'emmake make -j"$JOBS"')
 replace('  -s WARN_ON_UNDEFINED_SYMBOLS=0 \\', '  -s ERROR_ON_UNDEFINED_SYMBOLS=1 \\')
+# Match the pinned RetroArch frontend's documented 4 MiB stack and global
+# pre-JS scope, rather than inheriting the SDK's much smaller default stack.
+replace('  -s INITIAL_MEMORY=268435456 \\', '  -s INITIAL_MEMORY=268435456 \\\n  -s STACK_SIZE=4194304 \\')
+replace('--pre-js "$EJS_RA/emscripten/pre.js"', '--extern-pre-js "$EJS_RA/emscripten/pre.js"')
 replace('-Wl,--wrap=glGetString -Wl,--allow-undefined', '-Wl,--wrap=glGetString')
 anchor = '  "$BUILD_DIR/core/deps/libchdr/libchdr-static.a" \\'
 replace(anchor, '  "$BUILD_DIR/core/deps/libzip/lib/libzip.a" \\\n'
