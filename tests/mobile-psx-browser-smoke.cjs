@@ -153,7 +153,26 @@ async function checkProgram(page) {
 
 async function checkDisc(browser, game) {
   const { context, page, errors } = await setupPage(browser);
+  const denyWakeLock = browserName === 'webkit' && game.format === 'chd';
   try {
+    if (denyWakeLock) {
+      // The exact failure captured in CI: a real core attempts a screen
+      // Wake Lock and the browser denies the optional permission.
+      // Keep every guest execution and pageerror assertion enabled.
+      await page.addInitScript(() => {
+        window.rpWakeLockDenials = 0;
+        const lock = navigator.wakeLock;
+        if (!lock) return;
+        Object.defineProperty(lock, 'request', {
+          configurable: true,
+          value(type) {
+            if (type !== 'screen') throw new Error('Unexpected Wake Lock type: ' + type);
+            window.rpWakeLockDenials++;
+            return Promise.reject(new DOMException('CI forced screen Wake Lock denial', 'NotAllowedError'));
+          }
+        });
+      });
+    }
     // Cover the optional video-recording API being absent even on engines that normally expose it.
     if (browserName === 'chromium' && game.format === 'pbp') {
       await page.addInitScript(() => { delete window.MediaRecorder; });
@@ -241,6 +260,11 @@ async function checkDisc(browser, game) {
     });
     await tapControl(touch, 'PlayStation Cross button');
     await page.waitForFunction(() => window.testTouchValues.includes(1) && window.testTouchValues.includes(0), null, { timeout: 5000 });
+    if (denyWakeLock) {
+      assert.ok(await page.evaluate(() => window.rpWakeLockDenials > 0),
+        'Actual PCSX-ReARMed must exercise the forced Wake Lock denial');
+      console.log('PASS: real WebKit CHD guest and touch input survived denied Wake Lock.');
+    }
     if (errors.length) console.error('PS1 permission diagnostics:', JSON.stringify(
       await page.evaluate(() => window.rpPermissionTrace || [])));
     assert.deepEqual(errors, [], errors.join('\n'));
