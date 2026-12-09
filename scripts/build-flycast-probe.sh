@@ -45,6 +45,27 @@ git -C "$work/source" apply \
 mkdir -p "$work/source/core/rec-wasm"
 cp "$work/port/patches/rec_wasm.cpp" "$work/port/patches/"*.h "$work/source/core/rec-wasm/"
 
+# Correct an upstream C++ namespace error without dropping the AICA timing
+# instrumentation. The renderer defines ::g_fly_rp, not aica::g_fly_rp.
+python3 - "$work/source/core/hw/aica/aica.cpp" "$work/source/core/rend/gles/gles.cpp" <<'PY'
+import sys
+from pathlib import Path
+aica, renderer = map(Path, sys.argv[1:])
+s = aica.read_text()
+if renderer.read_text().count("\ndouble g_fly_rp[10];") != 1:
+    raise SystemExit("Unexpected renderer timing-counter definition")
+namespace = "\nnamespace aica\n{"
+declaration = "\textern double g_fly_rp[10];\n"
+update = "\tg_fly_rp[5] += emscripten_get_now() - fly_t0;"
+if s.count(namespace) != 1 or s.count(declaration) != 2 or s.count(update) != 2:
+    raise SystemExit("Unexpected upstream AICA timing instrumentation")
+s = s.replace(namespace, "\n#ifdef __EMSCRIPTEN__\nextern double g_fly_rp[10];\n#endif\n" + namespace)
+s = s.replace(declaration, "").replace(update, "\t::g_fly_rp[5] += emscripten_get_now() - fly_t0;")
+aica.write_text(s)
+PY
+git -C "$work/source" diff --check -- core/hw/aica/aica.cpp
+echo 'Corrected AICA timing-counter namespace; instrumentation preserved.'
+
 # SDK version used by the documented community reproduction recipe.
 "$work/emsdk/emsdk" install 3.1.74
 "$work/emsdk/emsdk" activate 3.1.74
@@ -78,7 +99,7 @@ done
 
 # Apply narrowly checked modifications to the pinned upstream link recipe.
 # The static Flycast archive does not carry CMake's transitive libraries
-# when linked manually: supply the real libzip and libelf archives.
+# when linked manually: supply the real libzip, libelf and miniupnpc archives.
 # Never permit unresolved symbols to become deferred JS abort functions.
 python3 - "$work/port/build-prod.sh" "$work/build-strict.sh" <<'PY'
 import sys
@@ -98,15 +119,17 @@ replace('  -s WARN_ON_UNDEFINED_SYMBOLS=0 \\', '  -s ERROR_ON_UNDEFINED_SYMBOLS=
 replace('-Wl,--wrap=glGetString -Wl,--allow-undefined', '-Wl,--wrap=glGetString')
 anchor = '  "$BUILD_DIR/core/deps/libchdr/libchdr-static.a" \\'
 replace(anchor, '  "$BUILD_DIR/core/deps/libzip/lib/libzip.a" \\\n'
-        '  "$BUILD_DIR/core/deps/libelf/libelf.a" \\\n' + anchor)
+        '  "$BUILD_DIR/core/deps/libelf/libelf.a" \\\n'
+        '  "$BUILD_DIR/core/deps/miniupnpc/libminiupnpc.a" \\\n' + anchor)
 anchor = '  --js-library "$EJS_RA/emscripten/library_rwebcam.js" \\'
 replace(anchor, anchor + '\n  --js-library "$EJS_RA/emscripten/emulatorjs.js" \\')
 # Verify the archive targets before the final link. This is intentionally not
-# a shim for libzip or libelf; an absent library must fail the build.
+# a shim for any of these libraries; an absent archive must fail the build.
 anchor = 'echo "=== STEP 3: Link against EmulatorJS RetroArch objects ==="'
 replace(anchor, anchor + '\n'
         'test -s "$BUILD_DIR/core/deps/libzip/lib/libzip.a"\n'
         'test -s "$BUILD_DIR/core/deps/libelf/libelf.a"\n'
+        'test -s "$BUILD_DIR/core/deps/miniupnpc/libminiupnpc.a"\n'
         'find "$BUILD_DIR" -type f -name \'*.a\' -print | sort')
 dst.write_text(s)
 PY
