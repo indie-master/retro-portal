@@ -331,6 +331,8 @@ async function main() {
       assert.equal(result.status, 'guest-started', result.error || result.progress);
       assert.equal(result.failedToStart, false);
       assert.ok(guests.includes(200), 'The original guest ELF must be fetched');
+      const fatal = trace.find(line => /Cannot open video driver|Fatal error received|GL: Invalid enum/.test(line));
+      assert.equal(fatal, undefined, 'Native runtime failed before guest execution: ' + JSON.stringify(trace));
       try {
         await checkGuestFrame(page, await fs.readFile(guestFile));
       } catch (error) {

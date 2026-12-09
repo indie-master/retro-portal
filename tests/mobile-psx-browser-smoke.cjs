@@ -295,9 +295,16 @@ async function checkPause(browser) {
     await tapControl(page.locator('#fullscreenGame'), 'Activate fullscreen');
     await page.waitForFunction(() => document.fullscreenElement ||
       document.webkitFullscreenElement || document.body.classList.contains('player-fullscreen-fallback'), null, { timeout: 10000 });
-    await tapControl(page.locator('#fullscreenGame'), 'Exit fullscreen');
+    const exit = page.locator('#gameFrame > #fullscreenExit');
+    await exit.waitFor({ state: 'visible', timeout: 5000 });
+    assert.equal(await exit.evaluate(button => {
+      const r = button.getBoundingClientRect();
+      return button.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+    }), true, 'Fullscreen exit must receive real pointer input');
+    await tapControl(exit, 'Exit fullscreen');
     await page.waitForFunction(() => !document.fullscreenElement && !document.webkitFullscreenElement &&
       !document.body.classList.contains('player-fullscreen-fallback'), null, { timeout: 10000 });
+    await exit.waitFor({ state: 'hidden', timeout: 5000 });
     if (errors.length) console.error('Mega Drive permission diagnostics:', JSON.stringify(await page.evaluate(() => window.rpPermissionTrace || [])));
     assert.deepEqual(errors, [], errors.join('\n'));
     console.log(`${browserName}: localized Mega Drive audio overlay, touch pause/resume and fullscreen passed.`);

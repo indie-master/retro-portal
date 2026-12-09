@@ -84,6 +84,51 @@ export STUBS="$work/port/build/flycast_stubs.o"
 export GL_OVERRIDE="$work/port/build/gl_override.js"
 export OUT_DIR="$work/out"
 
+# Correct the pinned port's glGetString override. GL_EXTENSIONS (0x1F03)
+# is a GLES enum, not a WebGL getParameter enum. Passing it through poisons
+# the GL error state and can abort RetroArch gl2 initialization.
+# Keep version/vendor/renderer handling intact; never clear GL errors.
+python3 - "$GL_OVERRIDE" <<'PY'
+import sys
+from pathlib import Path
+p = Path(sys.argv[1])
+s = p.read_text()
+old = "      str = ctx ? (ctx.getParameter(name) || '') : '';"
+new = "      if (ctx && name === 0x1F03) {\n        // GLES GL_EXTENSIONS is not a valid WebGL getParameter enum.\n        // Match Emscripten's extension naming convention.\n        var extensions = ctx.getSupportedExtensions() || [];\n        str = extensions.concat(extensions.map(function(ext) { return 'GL_' + ext; })).join(' ');\n      } else {\n        str = ctx ? (ctx.getParameter(name) || '') : '';\n      }"
+if s.count(old) != 1:
+    raise SystemExit("Unexpected pinned GL override")
+p.write_text(s.replace(old, new))
+PY
+# Validate the actual generated JS override before spending time compiling.
+node - "$GL_OVERRIDE" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const library = {};
+const calls = [];
+const gl = { currentContext: { GLctx: {
+  getParameter(name) {
+    calls.push(name);
+    assert.notEqual(name, 0x1F03, 'GL_EXTENSIONS is not a valid WebGL parameter');
+    return 'Test Vendor';
+  },
+  getSupportedExtensions() { return ['EXT_color_buffer_float', 'OES_texture_float_linear']; }
+} } };
+const heap = new Map();
+let ptr = 16;
+new Function('mergeInto', 'LibraryManager', 'GL', '_malloc', 'stringToUTF8',
+  fs.readFileSync(process.argv[2], 'utf8'))(
+  Object.assign, { library }, gl,
+  n => { const result = ptr; ptr += n; return result; },
+  (s, address) => heap.set(address, s)
+);
+assert.equal(heap.get(library.glGetString(0x1F03)),
+  'EXT_color_buffer_float OES_texture_float_linear GL_EXT_color_buffer_float GL_OES_texture_float_linear');
+assert.deepEqual(calls, []);
+assert.equal(heap.get(library.glGetString(0x1F00)), 'Test Vendor');
+assert.equal(heap.get(library.glGetString(0x1F02)), 'OpenGL ES 3.0 WebGL 2.0');
+console.log('PASS: GL override extension query contract (unit model)');
+NODE
+
 # Correct a confirmed ABI defect in the pinned RetroArch frontend:
 # get_core_options() returns a pointer to a local VLA. EJS 4.2.3 calls
 # this legacy function via cwrap; retain a stable buffer until the next call.
