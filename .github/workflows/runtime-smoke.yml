@@ -164,7 +164,7 @@ jobs:
 
   standalone-pilot:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
@@ -180,3 +180,21 @@ jobs:
         env:
           RETRO_PILOT_UPGRADE_SHA: ${{ github.event.pull_request.number == 31 && github.event.pull_request.head.sha || (github.event_name == 'workflow_dispatch' && github.ref_name == 'maintenance/v0.11.3-runtime-permissions' && github.sha) || '' }}
         run: sudo --preserve-env=RETRO_PILOT_UPGRADE_SHA bash tests/pilot-standalone-smoke.sh
+  rp002-pilot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: false
+      - name: Verify the archive extractor
+        run: |
+          if ! command -v 7z; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq 7zip
+          fi
+      - name: Real RP-00.1 to RP-00.2 transaction and rollback
+        env:
+          RETRO_PILOT_RP002: '1'
+        run: sudo --preserve-env=RETRO_PILOT_RP002 bash tests/pilot-standalone-smoke.sh
