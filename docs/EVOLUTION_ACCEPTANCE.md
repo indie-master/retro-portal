@@ -18,3 +18,17 @@ Use [the full specification](EVOLUTION_SPEC.md) for product-wide acceptance and 
 | Browser playback | Upload and publish the bundled Mega Drive homebrew ROMs through Library Manager, verify HTTP Range and isolation headers, and wait for the real emulator start event in Chromium. |
 | Catalog images | Missing or unreadable local images are omitted from the public API. The catalog renders fallback artwork without requesting missing URLs. Approved screenshots are recovered without replacing existing manual images. |
 | Standalone pilot | A controller on the maintenance branch deploys the approved SHA with locally pinned Docker images. It verifies the backup before switching and tests preservation, a successful deployment, and forced-failure rollback in isolation. |
+
+
+## RP-00.2 (preparation; no production authorization)
+
+| Check | Expected result |
+| --- | --- |
+| Exact source and target | RP-00.1 SHA d97dbe73e3505fab51605324712553f87ca65e86 to verified PR #34 SHA 9c03a699c4623f4971f1434fc9a8d13bca819999; active snapshot and image IDs match. |
+| Local image build | Only server.js is replaced; image source hashes, prior layers, configuration and Node syntax verified; no dependency download or base upgrade. |
+| Configuration and data | Effective Compose unchanged except image references; durable files, paths, ownership and permissions preserved; old runtime unchanged and verified; original public catalog projection unchanged. |
+| Application checks | Backend/Nginx authorization, unauthorized 401, normalized public flags, readiness, Nginx configuration and static assets checked. |
+| Failure before stopping | Build failure leaves RP-00.1 running with original image IDs and data. |
+| Rollback | Verified full checkout and image archive; manual rollback with image reload, automatic readiness-failure rollback and rejection of already rolled-back snapshot in real Docker. |
+| Physical acceptance | Actual iPhone Safari and desktop: catalog, login, Tekken 3, Mega Drive, sound, touch, fullscreen in/out. CTR Europe issue explicitly tracked; do not infer fix from homebrew fixtures. |
+| Release gate | Exact controller CI, operator approval and physical acceptance; other servers and Dreamcast remain HOLD. |

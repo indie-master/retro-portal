@@ -5,6 +5,8 @@ umask 077
 
 INITIAL_BASE=81c75265d2692c4925e66df33727107a7bacb175
 INITIAL_PILOT=aeae08c826491fca602685d4c3939936527c310e
+RP001=d97dbe73e3505fab51605324712553f87ca65e86
+RP002=9c03a699c4623f4971f1434fc9a8d13bca819999
 BASE=$INITIAL_BASE
 CANDIDATE=$INITIAL_PILOT
 PR_REF=refs/pull/31/head
@@ -26,11 +28,18 @@ case "$action" in
     CANDIDATE=$2
     active_record=$3
     ;;
+  upgrade-rp002)
+    [[ $# == 2 ]] || die 'Usage: pilot-standalone.sh upgrade-rp002 ACTIVE_RP001_BACKUP'
+    BASE=$RP001
+    CANDIDATE=$RP002
+    PR_REF=refs/pull/34/head
+    active_record=$2
+    ;;
   rollback)
     [[ $# == 2 ]] || die 'Usage: pilot-standalone.sh rollback BACKUP_DIRECTORY'
     record=$2
     ;;
-  *) die 'Usage: pilot-standalone.sh deploy | upgrade TARGET_FULL_SHA ACTIVE_PILOT_BACKUP | rollback BACKUP_DIRECTORY' ;;
+  *) die 'Usage: pilot-standalone.sh deploy | upgrade TARGET_FULL_SHA ACTIVE_PILOT_BACKUP | upgrade-rp002 ACTIVE_RP001_BACKUP | rollback BACKUP_DIRECTORY' ;;
 esac
 [[ "$root" == /* && "$root" != / && "$root" == "$(realpath -ms -- "$root")" &&
    "$root" == "$(realpath -m -- "$root")" ]] || die 'Expected an absolute, non-symlink checkout path.'
@@ -72,7 +81,7 @@ wait_http() {
   for ((attempt=0; attempt<20; attempt++)); do
     if [[ "$mode" == ready ]]; then
       if curl -fsS --max-time 4 "$url/readyz" 2>/dev/null |
-        jq -e '.ok == true and .runtimeReady == true' >/dev/null; then return; fi
+        jq -e '.ok == true and .runtimeReady == true' >/dev/null; then return 0; fi
     else
       code="$(curl -sS --max-time 4 -o /dev/null -w '%{http_code}' "$url/healthz" 2>/dev/null)" || code='connection failure'
       if [[ "$code" == 204 ]]; then return 0; fi
@@ -145,11 +154,67 @@ archive() {
   tar --acls --xattrs --xattrs-include='*' --selinux --numeric-owner "$@"
 }
 
+# Compare durable paths and modes/owners for RP-00.2.
+payload_modes() (
+  cd "$root"
+  find .env catalog games/roms games/bios public/covers/library public/screenshots/library \
+    -printf '%p\t%U:%G:%m:%y\0' | LC_ALL=C sort -z
+)
+
+public_catalog() {
+  curl -fsS --max-time 60 "$url/api/games" | jq -cSe '
+    .games | select(type == "array") | map(del(.public)) | sort_by(.id)'
+}
+
 verify_data() {
   (
     cd "$root"
     sha256sum --quiet -c "$record/user-data.sha256"
-  )
+  ) || return 1
+  if [[ -f "$record/user-data.modes" ]]; then
+    payload_modes > "$record/actual-data.modes" || return 1
+    cmp -s "$record/user-data.modes" "$record/actual-data.modes" || return 1
+  fi
+}
+
+verify_backend_sources() {
+  local revision="$1" image="$2" file digest
+  local -a files=() image_paths=()
+  git_at ls-tree -r --name-only "$revision" backend |
+    grep -E '^backend/([^/]+\.js|package\.json)$' | LC_ALL=C sort > "$record/backend-paths" || return 1
+  mapfile -t files < "$record/backend-paths"
+  [[ -s "$record/backend-paths" ]] || return 1
+  for file in "${files[@]}"; do
+    image_paths+=("/app/${file#backend/}")
+  done
+  (
+    for file in "${files[@]}"; do
+      digest="$(git_at show "$revision:$file" | sha256sum | cut -d ' ' -f1)" || exit 1
+      printf '%s  /app/%s\n' "$digest" "${file#backend/}"
+    done
+  ) > "$record/expected-backend.sha256" || return 1
+  docker run --rm --pull never --network none --read-only --entrypoint sha256sum "$image" "${image_paths[@]}" \
+    > "$record/actual-backend.sha256" || return 1
+  cmp -s "$record/expected-backend.sha256" "$record/actual-backend.sha256"
+}
+
+verify_rp002_api() {
+  public_catalog > "$record/public-after.json" || return 1
+  cmp -s "$record/public-before.json" "$record/public-after.json" || return 1
+  compose exec -T metadata node --input-type=module - <<'JS'
+import fs from 'node:fs/promises';
+const token = process.env.ADMIN_TOKEN || (await fs.readFile('/data/admin-token','utf8')).trim();
+for (const base of ['http://backend:3000','http://web']) {
+  const request = (path, headers = {}) => fetch(base + path, {headers, signal: AbortSignal.timeout(60000)});
+  const denied = await request('/api/admin/games');
+  if (denied.status !== 401) throw Error('Unauthenticated admin route did not return 401');
+  const response = await request('/api/admin/games', {Authorization: 'Bearer ' + token});
+  if (!response.ok) throw Error('Authenticated admin catalog unavailable');
+  const {games} = await response.json();
+  if (!Array.isArray(games) || !games.every(g => typeof g.public === 'boolean' &&
+    (!g.publicVisible || (g.public && g.playable)))) throw Error('Invalid publication flags');
+}
+JS
 }
 
 restore() {
@@ -174,7 +239,7 @@ restore() {
   archive --extract --same-permissions "${owner_flags[@]}" --file checkout.tar --directory "$temp" || return 1
   archive --compare --file checkout.tar --directory "$temp" || return 1
   state="$(git -C "$recovered_root" rev-parse HEAD)" || return 1
-  [[ "$state" == "$(<old-sha)" && "$state" =~ ^($INITIAL_BASE|$INITIAL_PILOT)$ ]] || return 1
+  [[ "$state" == "$(<old-sha)" && "$state" =~ ^($INITIAL_BASE|$INITIAL_PILOT|$RP001)$ ]] || return 1
   # Remove candidate containers and their private network before replacing bind sources.
   docker compose --project-directory "$root" --project-name "$project" \
     --env-file "$recovered_root/.env" -f "$recovered_root/docker-compose.yml" down >/dev/null || return 1
@@ -203,7 +268,17 @@ restore() {
   wait_http live || { log 'Restored stack failed liveness.'; return 1; }
   cmp -s old-image-ids <(image_ids) || { log 'Restored image IDs did not match.'; return 1; }
   wait_auth "$(<old-auth)" || return 1
-  printf '%s\n' rolled-back > state
+  if [[ "$state" == "$RP001" ]]; then
+    wait_http ready || { log 'Restored RP-00.1 readiness check failed.'; return 1; }
+    public_catalog > "$record/public-restored.json" ||
+      { log 'Restored public catalog request failed.'; return 1; }
+    cmp -s "$record/public-before.json" "$record/public-restored.json" ||
+      { log 'Restored public catalog differs from baseline.'; return 1; }
+    cmp -s "$root/docker-compose.override.yml" "$record/old-override.yml" ||
+      { log 'Restored Compose override differs from baseline.'; return 1; }
+  fi
+  printf '%s\n' rolled-back > "$record/state" ||
+    { log 'Could not persist rollback completion state.'; return 1; }
   log "Previous SHA, bind mounts, data, image IDs and baseline probes restored. Displaced checkout: $displaced/$leaf"
 }
 
@@ -213,7 +288,13 @@ rollback_on_error() {
   trap - EXIT INT TERM
   if [[ "$phase" == deploying ]]; then
     log 'Deployment failed. Starting automatic rollback.'
-    if ! restore; then log "ROLLBACK INCOMPLETE. Keep maintenance active. Backup: $record"; fi
+    # Bash inherits the failing status inside EXIT handlers; successful
+    # recovery functions must return explicit zero, not a bare return.
+    if restore; then
+      log 'Automatic rollback completed; deployment remains failed.'
+    else
+      log "ROLLBACK INCOMPLETE. Keep maintenance active. Backup: $record"
+    fi
   elif [[ "$phase" == stopping ]]; then
     log 'Snapshot did not complete. Restarting the original containers.'
     if ! compose start >/dev/null || ! wait_http live; then
@@ -237,6 +318,15 @@ if [[ "$action" == rollback ]]; then
   project="$(<"$record/project")"
   url="$(<"$record/url")"
   tag="$(<"$record/tag")"
+  if [[ "$(<"$record/old-sha")" == "$RP001" ]]; then
+    [[ "$(<"$record/candidate-sha")" == "$RP002" ]] || die 'Unexpected RP-00.2 record target.'
+    [[ "$(<"$record/state")" != rolled-back ]] || die 'This RP-00.2 snapshot has already been rolled back.'
+    if [[ -d "$root/.git" ]]; then
+      current="$(git_at rev-parse HEAD)"
+      [[ "$current" == "$RP002" || ( "$current" == "$RP001" && "$(<"$record/state")" == snapshot-verified ) ]] ||
+        die 'Refusing to restore an RP-00.2 snapshot over an unrelated or already restored checkout.'
+    fi
+  fi
   restore || die "Rollback incomplete. Keep maintenance active. Backup: $record"
   exit
 fi
@@ -249,14 +339,26 @@ trap 'exit 143' TERM
 [[ "$(git_at rev-parse --show-toplevel)" == "$root" && "$(git_at rev-parse HEAD)" == "$BASE" ]] ||
   die "Expected clean baseline $BASE."
 expected_files="$root/docker-compose.yml"
-if [[ "$action" == upgrade ]]; then
+if [[ "$action" == upgrade || "$action" == upgrade-rp002 ]]; then
   active_record="$(realpath -e -- "$active_record")"
   verify_record "$active_record" || die 'Expected the active pilot backup for this checkout.'
   [[ "$(<"$active_record/state")" == active && "$(<"$active_record/candidate-sha")" == "$BASE" ]] ||
     die 'The supplied backup does not identify the active RP-00 pilot.'
-  [[ -f "$root/docker-compose.override.yml" && ! -L "$root/docker-compose.override.yml" ]] &&
+  [[ -f "$root/docker-compose.override.yml" && ! -L "$root/docker-compose.override.yml" ]] ||
+    die 'Expected an active regular Compose override.'
+  if [[ "$action" == upgrade-rp002 ]]; then
+    # RP-00.1 retained the existing override and recorded its checksum in
+    # user-data.sha256, but did not create its own pilot-images.yml.
+    override_digest="$(grep -E '^[0-9a-f]{64}  docker-compose\.override\.yml$' "$active_record/user-data.sha256")" ||
+      die 'RP-00.1 snapshot is missing the active override checksum.'
+    [[ "$override_digest" =~ ^[0-9a-f]{64}[[:space:]][[:space:]]docker-compose\.override\.yml$ ]] ||
+      die 'RP-00.1 snapshot has an ambiguous override checksum.'
+    (cd "$root"; printf '%s\n' "$override_digest" | sha256sum --strict --quiet -c -) ||
+      die 'The active override differs from the RP-00.1 snapshot.'
+  else
     cmp -s "$root/docker-compose.override.yml" "$active_record/pilot-images.yml" ||
-    die 'The active Compose override differs from the original pilot.'
+      die 'The active Compose override differs from the original pilot.'
+  fi
   expected_files+=",$root/docker-compose.override.yml"
 elif [[ -e "$root/docker-compose.override.yml" || -L "$root/docker-compose.override.yml" ]]; then
   die 'An existing Compose override needs a site-specific plan.'
@@ -354,8 +456,58 @@ docker image save --output "$record/images.tar" "${archive_images[@]}" "$tag:old
 (cd "$record" && sha256sum images.tar > images.tar.sha256 && sha256sum --quiet -c images.tar.sha256)
 
 GIT_TERMINAL_PROMPT=0 git_at fetch --no-tags origin "$PR_REF"
-git_at merge-base --is-ancestor "$CANDIDATE" FETCH_HEAD || die 'The validated SHA is missing from PR #31.'
-if [[ "$action" == upgrade ]]; then
+git_at merge-base --is-ancestor "$CANDIDATE" FETCH_HEAD || die "The validated SHA is missing from $PR_REF."
+if [[ "$action" == upgrade-rp002 ]]; then
+  [[ "$(git_at diff --name-only "$BASE" "$CANDIDATE" -- backend)" == backend/server.js ]] ||
+    die 'RP-00.2 must change exactly backend/server.js, with no dependency or Dockerfile changes.'
+  git_at merge-base --is-ancestor "$BASE" "$CANDIDATE" || die 'The target does not descend from RP-00.1.'
+  git_at diff --quiet "$BASE" "$CANDIDATE" -- docker-compose.yml nginx.conf scripts/install-emulatorjs.sh \
+    catalog games emulatorjs || die 'RP-00.2 changes runtime, configuration or library files.'
+  [[ "${original_images[0]}" == "${original_images[1]}" ]] || die 'Expected the same active backend and metadata image.'
+  wait_http ready || die 'RP-00.1 did not pass readiness.'
+  wait_auth $'200\n200' || die 'RP-00.1 did not pass admin authorization.'
+  bash "$root/scripts/install-emulatorjs.sh" --check || die 'The existing EmulatorJS runtime failed integrity verification.'
+  public_catalog > "$record/public-before.json"
+  cp -- "$root/docker-compose.override.yml" "$record/old-override.yml"
+  verify_backend_sources "$BASE" "$tag:old-backend" || die 'Active backend image does not match RP-00.1 source.'
+  staged="$record/candidate"
+  mkdir -- "$staged"
+  git_at show "$CANDIDATE:backend/server.js" > "$staged/server.js"
+  printf 'FROM %s\nCOPY --chmod=0644 server.js /app/server.js\n' "$tag:old-backend" > "$staged/Dockerfile"
+  # Reuse the exact locally running image and dependencies. No downloads or npm.
+  docker build --pull=false --network none --tag "$tag:candidate" "$staged"
+  docker image inspect "$tag:old-backend" "$tag:candidate" | jq -e '
+    .[0] as $base | .[1] as $new |
+    ($base.RootFS.Layers | length) > 0 and
+    $new.RootFS.Layers[:($base.RootFS.Layers | length)] == $base.RootFS.Layers and
+    ([$base.Config.User,$base.Config.WorkingDir,$base.Config.Cmd,$base.Config.Entrypoint,$base.Config.Env] ==
+     [$new.Config.User,$new.Config.WorkingDir,$new.Config.Cmd,$new.Config.Entrypoint,$new.Config.Env])' >/dev/null ||
+    die 'Candidate changed the approved image ancestry or runtime configuration.'
+  verify_backend_sources "$CANDIDATE" "$tag:candidate" || die 'Candidate image source verification failed.'
+  docker run --rm --pull never --network none --read-only --entrypoint node "$tag:candidate" --check /app/server.js
+  candidate_image="$(docker image inspect --format '{{.Id}}' "$tag:candidate")"
+  [[ "$candidate_image" != "${original_images[0]}" ]] || die 'Candidate image must differ from the original.'
+  printf '%s\n' "$candidate_image" "$candidate_image" "${original_images[2]}" > "$record/candidate-image-ids"
+  # Retain exactly the original pilot environment and all non-image settings.
+  python3 - "$record/old-override.yml" "$record/pilot-images.yml" "$tag" <<'PY'
+from pathlib import Path
+import re, sys
+src, dst, tag = sys.argv[1:]
+s = Path(src).read_text()
+s, n = re.subn(r'(?m)^    image: retro-portal-rp00-[a-z0-9]+:candidate$', f'    image: {tag}:candidate', s)
+if n != 2:
+    raise SystemExit('Unexpected backend/metadata image pins')
+s, n = re.subn(r'(?m)^    image: retro-portal-rp00-[a-z0-9]+:old-web$', f'    image: {tag}:old-web', s)
+if n != 1:
+    raise SystemExit('Unexpected web image pin')
+Path(dst).write_text(s)
+PY
+  docker compose --project-directory "$root" --project-name "$project" --env-file "$root/.env" \
+    -f "$root/docker-compose.yml" -f "$record/pilot-images.yml" config --format json > "$record/candidate-compose.json"
+  cmp -s <(jq -S 'del(.services[].image)' "$record/original-compose.json") \
+    <(jq -S 'del(.services[].image)' "$record/candidate-compose.json") ||
+    die 'Candidate Compose configuration changes more than image pins.'
+elif [[ "$action" == upgrade ]]; then
   git_at merge-base --is-ancestor "$BASE" "$CANDIDATE" || die 'The target does not descend from the active pilot.'
   git_at diff --quiet "$BASE" "$CANDIDATE" -- backend docker-compose.yml nginx.conf scripts/install-emulatorjs.sh \
     catalog games emulatorjs || die 'The static update changes backend, runtime, configuration or library files.'
@@ -413,11 +565,16 @@ archive --compare --file "$record/checkout.tar" --directory "$parent"
   cd "$root"
   paths=(.env games/roms games/bios public/covers/library public/screenshots/library)
   if [[ "$action" == upgrade ]]; then paths+=(docker-compose.override.yml); fi
+  if [[ "$action" == upgrade-rp002 ]]; then paths+=(catalog); fi
   for path in catalog/runtime-games.json catalog/admin-token catalog/metadata-proposals.json catalog/image-sources.json; do
-    if [[ -e "$path" ]]; then paths+=("$path"); fi
+    if [[ "$action" != upgrade-rp002 && -e "$path" ]]; then paths+=("$path"); fi
   done
   find "${paths[@]}" -type f -print0 | LC_ALL=C sort -z | xargs -0r sha256sum
 ) > "$record/user-data.sha256"
+if [[ "$action" == upgrade-rp002 ]]; then
+  payload_modes > "$record/user-data.modes"
+  cmp -s "$root/docker-compose.override.yml" "$record/old-override.yml" || die 'Override changed during preflight.'
+fi
 verify_data
 printf '%s\n' snapshot-verified > "$record/state"
 phase=deploying
@@ -430,12 +587,15 @@ if [[ "$action" == deploy ]]; then
   install -m 0644 "$staged/emulatorjs/VERSION" "$root/emulatorjs/VERSION"
   cat "$record/pilot-images.yml" > "$root/docker-compose.override.yml"
   (export COMPOSE_PROJECT_NAME="$project"; cd "$root"; python3 scripts/repair-runtime-permissions.py)
+elif [[ "$action" == upgrade-rp002 ]]; then
+  install -m 0600 "$record/pilot-images.yml" "$root/docker-compose.override.yml.next"
+  mv -T -- "$root/docker-compose.override.yml.next" "$root/docker-compose.override.yml"
 fi
 compose up -d --force-recreate --no-build --pull never
 wait_http ready || die 'Candidate failed /readyz.'
 wait_auth $'200\n200' || die 'Candidate failed admin authorization.'
-if [[ "$action" == upgrade ]]; then
-  for asset in game.js emulatorjs-mobile-loader.js mobile-disc-stream.js mobile-player.js styles-mobile-player.css; do
+if [[ "$action" == upgrade || "$action" == upgrade-rp002 ]]; then
+  for asset in game.html game.js app.js admin.js emulatorjs-mobile-loader.js mobile-disc-stream.js mobile-player.js styles-mobile-player.css; do
     served_hash="$(curl -fsS --max-time 10 "$url/$asset" | sha256sum | cut -d ' ' -f1)" ||
       die "Nginx failed to serve candidate asset $asset."
     [[ "$served_hash" == "$(sha256sum "$root/public/$asset" | cut -d ' ' -f1)" ]] ||
@@ -443,6 +603,11 @@ if [[ "$action" == upgrade ]]; then
   done
 fi
 cmp -s "$record/candidate-image-ids" <(image_ids) || die 'Unexpected running image IDs.'
+if [[ "$action" == upgrade-rp002 ]]; then
+  verify_rp002_api || die 'RP-00.2 public catalog or publication-state acceptance failed.'
+  cmp -s "$root/docker-compose.override.yml" "$record/pilot-images.yml" || die 'Unexpected active Compose override.'
+  compose exec -T web nginx -t >/dev/null 2>&1 || die 'Nginx configuration check failed.'
+fi
 verify_data
 printf '%s\n' active > "$record/state"
 phase=complete

@@ -34,7 +34,9 @@ cat > "$STAGE/faults/curl" <<'CURL'
 set -euo pipefail
 for arg in "$@"; do
   if [[ "${PILOT_TEST_FAULT:-}" == readiness && "$arg" == http://127.0.0.1:*/readyz ]]; then
-    [[ "$(git -C "$RETRO_PILOT_ROOT" rev-parse HEAD)" == "$PILOT_TEST_EXPECT_SHA" ]]
+    if [[ "$(git -C "$RETRO_PILOT_ROOT" rev-parse HEAD)" != "$PILOT_TEST_EXPECT_SHA" ]]; then
+      continue
+    fi
     touch "$PILOT_TEST_CACHE.readiness-failed"
     exit 22
   fi
@@ -183,6 +185,114 @@ if [[ -n "${RETRO_PILOT_UPGRADE_SHA:-}" && "$RETRO_PILOT_UPGRADE_SHA" != "$CANDI
   verify_active "$CANDIDATE"
   echo 'Active pilot update kept the image IDs and survived both rollback paths.'
 fi
+
+if [[ "${RETRO_PILOT_RP002:-0}" == 1 ]]; then
+  rp001=d97dbe73e3505fab51605324712553f87ca65e86
+  rp002=9c03a699c4623f4971f1434fc9a8d13bca819999
+  bash ./pilot.sh upgrade "$rp001" "$record"
+  rp001_record="$(find "$STAGE/.portal-fixture-rp00-pilot" -name candidate-sha -exec grep -lx "$rp001" {} +)"
+  rp001_record="$(dirname "$rp001_record")"
+  # All durable bytes and permissions must survive, including a locally added
+  # file in catalog and a SFTP-owned nested ROM.
+  (
+    cd "$RETRO_PILOT_ROOT"
+    if ((EUID == 0)); then chown 12347:12346 games/roms/megadrive/pilot/nested/fixture.gen; fi
+    printf 'RP002 durable auxiliary fixture\n' > catalog/rp002-preserve.bak
+    chmod 0600 catalog/rp002-preserve.bak
+    find .env catalog games/roms games/bios public/covers/library public/screenshots/library -type f -print0 |
+      LC_ALL=C sort -z | xargs -0r sha256sum
+  ) > "$STAGE/rp002-data"
+  (
+    cd "$RETRO_PILOT_ROOT"
+    find .env catalog games/roms games/bios public/covers/library public/screenshots/library \
+      -printf '%p\t%U:%G:%m:%y\0' | LC_ALL=C sort -z
+  ) > "$STAGE/rp002-modes"
+  curl -fsS "http://127.0.0.1:$PORT/api/games" | jq -cSe '.games|map(del(.public))|sort_by(.id)' > "$STAGE/rp002-catalog"
+  check_rp002() {
+    local expected="$1" snapshot="$2"
+    test "$(git -C "$RETRO_PILOT_ROOT" rev-parse HEAD)" = "$expected"
+    if [[ "$expected" == "$rp001" ]]; then
+      cmp "$RETRO_PILOT_ROOT/docker-compose.override.yml" "$record/pilot-images.yml"
+    else
+      cmp "$RETRO_PILOT_ROOT/docker-compose.override.yml" "$snapshot/pilot-images.yml"
+    fi
+    for service in backend metadata web; do
+      docker inspect --format '{{.Image}}' "$(compose ps -q "$service")"
+    done | diff -u "$snapshot/candidate-image-ids" -
+    (
+      cd "$RETRO_PILOT_ROOT"
+      sha256sum --quiet -c "$STAGE/rp002-data"
+      find .env catalog games/roms games/bios public/covers/library public/screenshots/library \
+        -printf '%p\t%U:%G:%m:%y\0' | LC_ALL=C sort -z
+    ) | cmp "$STAGE/rp002-modes" -
+    curl -fsS "http://127.0.0.1:$PORT/readyz" | jq -e '.ok and .runtimeReady'
+    curl -fsS "http://127.0.0.1:$PORT/api/games" | jq -cSe '.games|map(del(.public))|sort_by(.id)' | cmp "$STAGE/rp002-catalog" -
+  }
+  check_rp002 "$rp001" "$rp001_record"
+  # A genuine RP001 record has no independent pilot-images.yml.
+  test ! -e "$rp001_record/pilot-images.yml"
+  if bash ./pilot.sh upgrade-rp002 "$record"; then exit 1; fi
+  check_rp002 "$rp001" "$rp001_record"
+  cp "$RETRO_PILOT_ROOT/docker-compose.override.yml" "$STAGE/rp001-override"
+  printf '\n# deliberately changed test override\n' >> "$RETRO_PILOT_ROOT/docker-compose.override.yml"
+  if bash ./pilot.sh upgrade-rp002 "$rp001_record"; then exit 1; fi
+  cat "$STAGE/rp001-override" > "$RETRO_PILOT_ROOT/docker-compose.override.yml"
+  check_rp002 "$rp001" "$rp001_record"
+  echo 'PASS RP002 rejects incorrect snapshot and modified override before stopping'
+  rm -f "$PILOT_TEST_CACHE.build-failed"
+  if PILOT_TEST_FAULT=build bash ./pilot.sh upgrade-rp002 "$rp001_record"; then exit 1; fi
+  test -e "$PILOT_TEST_CACHE.build-failed"
+  check_rp002 "$rp001" "$rp001_record"
+  echo 'PASS RP002 build failure leaves RP001 running'
+  bash ./pilot.sh upgrade-rp002 "$rp001_record"
+  rp002_record="$(find "$STAGE/.portal-fixture-rp00-pilot" -name state -exec grep -lx active {} + |
+    while IFS= read -r state; do
+      dir="$(dirname "$state")"
+      if [[ "$(<"$dir/candidate-sha")" == "$rp002" ]]; then printf '%s\n' "$dir"; fi
+    done)"
+  test -n "$rp002_record"
+  check_rp002 "$rp002" "$rp002_record"
+  test "$(head -n1 "$rp002_record/candidate-image-ids")" != "$(head -n1 "$rp001_record/candidate-image-ids")"
+  test "$(tail -n1 "$rp002_record/candidate-image-ids")" = "$(tail -n1 "$rp001_record/candidate-image-ids")"
+  echo 'PASS RP002 new backend image, retained web, catalog and durable bytes/permissions'
+  docker image rm "$( <"$rp002_record/tag" ):old-backend" >/dev/null
+  bash ./pilot.sh rollback "$rp002_record"
+  grep -qx rolled-back "$rp002_record/state"
+  check_rp002 "$rp001" "$rp001_record"
+  echo 'PASS RP002 manual rollback with archived image reload'
+  if bash ./pilot.sh rollback "$rp002_record"; then exit 1; fi
+  check_rp002 "$rp001" "$rp001_record"
+  rm -f "$PILOT_TEST_CACHE.readiness-failed"
+  if PILOT_TEST_FAULT=readiness PILOT_TEST_EXPECT_SHA="$rp002" \
+    bash ./pilot.sh upgrade-rp002 "$rp001_record" > "$STAGE/rp002-automatic.log" 2>&1; then
+    cat "$STAGE/rp002-automatic.log"
+    exit 1
+  fi
+  cat "$STAGE/rp002-automatic.log"
+  test -e "$PILOT_TEST_CACHE.readiness-failed"
+  check_rp002 "$rp001" "$rp001_record"
+  grep -Fq 'Automatic rollback completed; deployment remains failed.' "$STAGE/rp002-automatic.log"
+  ! grep -Fq 'ROLLBACK INCOMPLETE' "$STAGE/rp002-automatic.log"
+  # Both RP002 attempts with a verified snapshot must be terminal,
+  # including the one executed from a nonzero EXIT trap.
+  rp002_rolled=0
+  for candidate_file in "$STAGE/.portal-fixture-rp00-pilot"/pilot.*/candidate-sha; do
+    if [[ "$(<"$candidate_file")" == "$rp002" ]]; then
+      snapshot_dir="$(dirname "$candidate_file")"
+      if [[ -f "$snapshot_dir/state" ]]; then
+        grep -qx rolled-back "$snapshot_dir/state"
+        rp002_rolled=$((rp002_rolled + 1))
+      fi
+    fi
+  done
+  test "$rp002_rolled" -eq 2
+  echo 'PASS RP002 automatic readiness rollback and durable terminal state'
+  # Return to the original pilot to exercise the legacy rollback cases.
+  rm -f "$RETRO_PILOT_ROOT/catalog/rp002-preserve.bak"
+  bash ./pilot.sh rollback "$rp001_record"
+  test "$(git -C "$RETRO_PILOT_ROOT" rev-parse HEAD)" = "$CANDIDATE"
+fi
+
 # Force restoration from the exported image archive.
 docker image rm "$(<"$record/tag"):old-backend" >/dev/null
 bash ./pilot.sh rollback "$record"
