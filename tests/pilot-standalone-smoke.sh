@@ -264,10 +264,29 @@ if [[ "${RETRO_PILOT_RP002:-0}" == 1 ]]; then
   check_rp002 "$rp001" "$rp001_record"
   rm -f "$PILOT_TEST_CACHE.readiness-failed"
   if PILOT_TEST_FAULT=readiness PILOT_TEST_EXPECT_SHA="$rp002" \
-    bash ./pilot.sh upgrade-rp002 "$rp001_record"; then exit 1; fi
+    bash ./pilot.sh upgrade-rp002 "$rp001_record" > "$STAGE/rp002-automatic.log" 2>&1; then
+    cat "$STAGE/rp002-automatic.log"
+    exit 1
+  fi
+  cat "$STAGE/rp002-automatic.log"
   test -e "$PILOT_TEST_CACHE.readiness-failed"
   check_rp002 "$rp001" "$rp001_record"
-  echo 'PASS RP002 automatic readiness rollback'
+  grep -Fq 'Automatic rollback completed; deployment remains failed.' "$STAGE/rp002-automatic.log"
+  ! grep -Fq 'ROLLBACK INCOMPLETE' "$STAGE/rp002-automatic.log"
+  # Both RP002 attempts with a verified snapshot must be terminal,
+  # including the one executed from a nonzero EXIT trap.
+  rp002_rolled=0
+  for candidate_file in "$STAGE/.portal-fixture-rp00-pilot"/pilot.*/candidate-sha; do
+    if [[ "$(<"$candidate_file")" == "$rp002" ]]; then
+      snapshot_dir="$(dirname "$candidate_file")"
+      if [[ -f "$snapshot_dir/state" ]]; then
+        grep -qx rolled-back "$snapshot_dir/state"
+        rp002_rolled=$((rp002_rolled + 1))
+      fi
+    fi
+  done
+  test "$rp002_rolled" -eq 2
+  echo 'PASS RP002 automatic readiness rollback and durable terminal state'
   # Return to the original pilot to exercise the legacy rollback cases.
   rm -f "$RETRO_PILOT_ROOT/catalog/rp002-preserve.bak"
   bash ./pilot.sh rollback "$rp001_record"

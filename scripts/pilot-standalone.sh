@@ -81,7 +81,7 @@ wait_http() {
   for ((attempt=0; attempt<20; attempt++)); do
     if [[ "$mode" == ready ]]; then
       if curl -fsS --max-time 4 "$url/readyz" 2>/dev/null |
-        jq -e '.ok == true and .runtimeReady == true' >/dev/null; then return; fi
+        jq -e '.ok == true and .runtimeReady == true' >/dev/null; then return 0; fi
     else
       code="$(curl -sS --max-time 4 -o /dev/null -w '%{http_code}' "$url/healthz" 2>/dev/null)" || code='connection failure'
       if [[ "$code" == 204 ]]; then return 0; fi
@@ -269,11 +269,16 @@ restore() {
   cmp -s old-image-ids <(image_ids) || { log 'Restored image IDs did not match.'; return 1; }
   wait_auth "$(<old-auth)" || return 1
   if [[ "$state" == "$RP001" ]]; then
-    wait_http ready || return 1
-    cmp -s "$record/public-before.json" <(public_catalog) || return 1
-    cmp -s "$root/docker-compose.override.yml" "$record/old-override.yml" || return 1
+    wait_http ready || { log 'Restored RP-00.1 readiness check failed.'; return 1; }
+    public_catalog > "$record/public-restored.json" ||
+      { log 'Restored public catalog request failed.'; return 1; }
+    cmp -s "$record/public-before.json" "$record/public-restored.json" ||
+      { log 'Restored public catalog differs from baseline.'; return 1; }
+    cmp -s "$root/docker-compose.override.yml" "$record/old-override.yml" ||
+      { log 'Restored Compose override differs from baseline.'; return 1; }
   fi
-  printf '%s\n' rolled-back > state
+  printf '%s\n' rolled-back > "$record/state" ||
+    { log 'Could not persist rollback completion state.'; return 1; }
   log "Previous SHA, bind mounts, data, image IDs and baseline probes restored. Displaced checkout: $displaced/$leaf"
 }
 
@@ -283,7 +288,13 @@ rollback_on_error() {
   trap - EXIT INT TERM
   if [[ "$phase" == deploying ]]; then
     log 'Deployment failed. Starting automatic rollback.'
-    if ! restore; then log "ROLLBACK INCOMPLETE. Keep maintenance active. Backup: $record"; fi
+    # Bash inherits the failing status inside EXIT handlers; successful
+    # recovery functions must return explicit zero, not a bare return.
+    if restore; then
+      log 'Automatic rollback completed; deployment remains failed.'
+    else
+      log "ROLLBACK INCOMPLETE. Keep maintenance active. Backup: $record"
+    fi
   elif [[ "$phase" == stopping ]]; then
     log 'Snapshot did not complete. Restarting the original containers.'
     if ! compose start >/dev/null || ! wait_http live; then
