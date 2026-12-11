@@ -333,9 +333,21 @@ if [[ "$action" == upgrade || "$action" == upgrade-rp002 ]]; then
   verify_record "$active_record" || die 'Expected the active pilot backup for this checkout.'
   [[ "$(<"$active_record/state")" == active && "$(<"$active_record/candidate-sha")" == "$BASE" ]] ||
     die 'The supplied backup does not identify the active RP-00 pilot.'
-  [[ -f "$root/docker-compose.override.yml" && ! -L "$root/docker-compose.override.yml" ]] &&
+  [[ -f "$root/docker-compose.override.yml" && ! -L "$root/docker-compose.override.yml" ]] ||
+    die 'Expected an active regular Compose override.'
+  if [[ "$action" == upgrade-rp002 ]]; then
+    # RP-00.1 retained the existing override and recorded its checksum in
+    # user-data.sha256, but did not create its own pilot-images.yml.
+    override_digest="$(grep -E '^[0-9a-f]{64}  docker-compose\.override\.yml$' "$active_record/user-data.sha256")" ||
+      die 'RP-00.1 snapshot is missing the active override checksum.'
+    [[ "$override_digest" =~ ^[0-9a-f]{64}[[:space:]][[:space:]]docker-compose\.override\.yml$ ]] ||
+      die 'RP-00.1 snapshot has an ambiguous override checksum.'
+    (cd "$root"; printf '%s\n' "$override_digest" | sha256sum --strict --quiet -c -) ||
+      die 'The active override differs from the RP-00.1 snapshot.'
+  else
     cmp -s "$root/docker-compose.override.yml" "$active_record/pilot-images.yml" ||
-    die 'The active Compose override differs from the original pilot.'
+      die 'The active Compose override differs from the original pilot.'
+  fi
   expected_files+=",$root/docker-compose.override.yml"
 elif [[ -e "$root/docker-compose.override.yml" || -L "$root/docker-compose.override.yml" ]]; then
   die 'An existing Compose override needs a site-specific plan.'

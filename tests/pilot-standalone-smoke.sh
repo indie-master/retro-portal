@@ -197,8 +197,8 @@ if [[ "${RETRO_PILOT_RP002:-0}" == 1 ]]; then
   (
     cd "$RETRO_PILOT_ROOT"
     if ((EUID == 0)); then chown 12347:12346 games/roms/megadrive/pilot/nested/fixture.gen; fi
-    printf 'RP002 durable auxiliary fixture\n' > catalog/rp002-preserve.txt
-    chmod 0600 catalog/rp002-preserve.txt
+    printf 'RP002 durable auxiliary fixture\n' > catalog/rp002-preserve.bak
+    chmod 0600 catalog/rp002-preserve.bak
     find .env catalog games/roms games/bios public/covers/library public/screenshots/library -type f -print0 |
       LC_ALL=C sort -z | xargs -0r sha256sum
   ) > "$STAGE/rp002-data"
@@ -211,7 +211,11 @@ if [[ "${RETRO_PILOT_RP002:-0}" == 1 ]]; then
   check_rp002() {
     local expected="$1" snapshot="$2"
     test "$(git -C "$RETRO_PILOT_ROOT" rev-parse HEAD)" = "$expected"
-    cmp "$RETRO_PILOT_ROOT/docker-compose.override.yml" "$snapshot/pilot-images.yml"
+    if [[ "$expected" == "$rp001" ]]; then
+      cmp "$RETRO_PILOT_ROOT/docker-compose.override.yml" "$record/pilot-images.yml"
+    else
+      cmp "$RETRO_PILOT_ROOT/docker-compose.override.yml" "$snapshot/pilot-images.yml"
+    fi
     for service in backend metadata web; do
       docker inspect --format '{{.Image}}' "$(compose ps -q "$service")"
     done | diff -u "$snapshot/candidate-image-ids" -
@@ -225,6 +229,16 @@ if [[ "${RETRO_PILOT_RP002:-0}" == 1 ]]; then
     curl -fsS "http://127.0.0.1:$PORT/api/games" | jq -cSe '.games|map(del(.public))|sort_by(.id)' | cmp "$STAGE/rp002-catalog" -
   }
   check_rp002 "$rp001" "$rp001_record"
+  # A genuine RP001 record has no independent pilot-images.yml.
+  test ! -e "$rp001_record/pilot-images.yml"
+  if bash ./pilot.sh upgrade-rp002 "$record"; then exit 1; fi
+  check_rp002 "$rp001" "$rp001_record"
+  cp "$RETRO_PILOT_ROOT/docker-compose.override.yml" "$STAGE/rp001-override"
+  printf '\n# deliberately changed test override\n' >> "$RETRO_PILOT_ROOT/docker-compose.override.yml"
+  if bash ./pilot.sh upgrade-rp002 "$rp001_record"; then exit 1; fi
+  cat "$STAGE/rp001-override" > "$RETRO_PILOT_ROOT/docker-compose.override.yml"
+  check_rp002 "$rp001" "$rp001_record"
+  echo 'PASS RP002 rejects incorrect snapshot and modified override before stopping'
   rm -f "$PILOT_TEST_CACHE.build-failed"
   if PILOT_TEST_FAULT=build bash ./pilot.sh upgrade-rp002 "$rp001_record"; then exit 1; fi
   test -e "$PILOT_TEST_CACHE.build-failed"
@@ -255,7 +269,7 @@ if [[ "${RETRO_PILOT_RP002:-0}" == 1 ]]; then
   check_rp002 "$rp001" "$rp001_record"
   echo 'PASS RP002 automatic readiness rollback'
   # Return to the original pilot to exercise the legacy rollback cases.
-  rm -f "$RETRO_PILOT_ROOT/catalog/rp002-preserve.txt"
+  rm -f "$RETRO_PILOT_ROOT/catalog/rp002-preserve.bak"
   bash ./pilot.sh rollback "$rp001_record"
   test "$(git -C "$RETRO_PILOT_ROOT" rev-parse HEAD)" = "$CANDIDATE"
 fi
