@@ -65,3 +65,24 @@ CI Validate, Security, standalone-pilot and emulatorjs-browser passed (5/6 jobs)
 ### RP-00.2 transaction CI (50cea51)
 
 [Runtime job 149900289373](https://github.com/indie-master/retro-portal/actions/runs/48760910929/job/149900289373) passed wrong-record and override refusal, pre-stop build failure, actual upgrade to the pinned PR #34 application SHA, retained catalog/durable data and ownership, and manual rollback with archived image reload. The injected readiness failure restored the RP-00.1 checkout, images, data and API (independently verified by the fixture), but the controller reported ROLLBACK INCOMPLETE and left the snapshot state at snapshot-verified. Final state assertion correctly failed. The successful readiness branch used a bare Bash return; reproduced the EXIT-trap behavior locally with a minimal Bash script (nonzero inherited exit status despite successful pipeline; explicit return 0 fixes the reproduction). Return explicit success, log each final recovery check failure, compare a successfully fetched restored catalog file and require durable terminal state and successful automatic rollback log, while preserving the original nonzero deployment exit. Actual full Docker verification remains required. Other five jobs passed. No application or production changes.
+
+
+### RP-00.2 verified controller and physical pilot acceptance
+
+Controller `d7afb388209a8b49d8d8b4504c71c02eeaeafc70`: CI 48762180757, Security 48762180747 and [Runtime Browser Smoke 48762180814](https://github.com/indie-master/retro-portal/actions/runs/48762180814) all passed (6/6 jobs). [Actual transaction job 149904633210](https://github.com/indie-master/retro-portal/actions/runs/48762180814/job/149904633210) confirms exact target upgrade, wrong-record/override refusal, pre-stop build failure, manual archive rollback, automatic readiness-failure rollback and durable rolled-back state. Controller SHA remains the tested operational pin; this documentation-only checkpoint is not a new deployment candidate.
+
+Owner approved and performed the yacht-91 pilot upgrade. Operator diagnostics showed transaction lock FREE, new snapshot state active, exact application HEAD `9c03a699c4623f4971f1434fc9a8d13bca819999`, all three containers running, readiness ok/runtimeReady true, and a verified 4.1 GiB checkout archive plus 85 MiB image archive. About 59 GiB free remained. The verified snapshot is retained privately on the host. The owner reported that the snapshot operation was silent during several minutes of maintenance: add phase/progress reporting in a future tested controller revision, not a gratuitous production redeploy.
+
+| Physical scenario | Owner result |
+| --- | --- |
+| Catalog and artwork | PASS |
+| Library Manager authorization | PASS |
+| Mega Drive launch | PASS |
+| Tekken 3 desktop | PASS |
+| Tekken 3 iPhone | PASS |
+| Touch controls | PASS |
+| Sound, pause and resume | PASS |
+| Fullscreen entry and exit | PASS |
+| Crash Team Racing Time Trial | FAIL |
+
+8/9 passed; CTR remains a known pre-existing compatibility defect tracked in #undefined. Root cause and exact failing disc identity remain unverified. RP-00.2 stable maintenance scenarios and controlled pilot are verified, but complete compatibility acceptance is not claimed. Recommend accepting the stable baseline with this explicit exception, pending owner decision on the maintenance gate; RP-01 read-only inventory and regression baseline preparation can continue, without enabling experimental runtimes or starting architecture migration before the dependency gate is resolved. No mass rollout, release, main merge or other production changes approved. Other two installations and Dreamcast remain HOLD.
