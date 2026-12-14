@@ -32,3 +32,6 @@ Use [the full specification](EVOLUTION_SPEC.md) for product-wide acceptance and 
 | Rollback | Verified full checkout and image archive; manual rollback with image reload, automatic readiness-failure rollback and rejection of already rolled-back snapshot in real Docker. |
 | Physical acceptance | Actual iPhone Safari and desktop: catalog, login, Tekken 3, Mega Drive, sound, touch, fullscreen in/out. CTR Europe issue explicitly tracked; do not infer fix from homebrew fixtures. |
 | Release gate | Exact controller CI, operator approval and physical acceptance; other servers and Dreamcast remain HOLD. |
+
+
+Owner decision 2026-12-14: `maintenance-accepted` for RP-01 development with the explicit CTR exception (#36); 6/6 controller CI and 8/9 physical scenarios passed. This does not waive general release or emulator compatibility gates. Keep deployed application SHA 9c03a699c4623f4971f1434fc9a8d13bca819999 and tested controller SHA d7afb388209a8b49d8d8b4504c71c02eeaeafc70 pinned.

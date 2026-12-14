@@ -86,3 +86,8 @@ Owner approved and performed the yacht-91 pilot upgrade. Operator diagnostics sh
 | Crash Team Racing Time Trial | FAIL |
 
 8/9 passed; CTR remains a known pre-existing compatibility defect tracked in #36. Root cause and exact failing disc identity remain unverified. RP-00.2 stable maintenance scenarios and controlled pilot are verified, but complete compatibility acceptance is not claimed. Recommend accepting the stable baseline with this explicit exception, pending owner decision on the maintenance gate; RP-01 read-only inventory and regression baseline preparation can continue, without enabling experimental runtimes or starting architecture migration before the dependency gate is resolved. No mass rollout, release, main merge or other production changes approved. Other two installations and Dreamcast remain HOLD.
+
+
+### Owner maintenance gate decision (2026-12-14)
+
+Owner explicitly accepted RP-00.2 with the known CTR Time Trial failure (#36) and authorized proceeding with RP-01. Gate `maintenance-accepted` is satisfied for Evolution development, not full emulator/game compatibility or general production rollout. Physical matrix remains 8/9 PASS, 1 FAIL; the exception stays open. Production application and controller pins stay unchanged. Do not update the other installations, merge main, publish releases, enable Dreamcast or migrate production data based on this decision.
