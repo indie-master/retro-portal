@@ -91,3 +91,8 @@ Owner approved and performed the yacht-91 pilot upgrade. Operator diagnostics sh
 ### Owner maintenance gate decision (2026-12-14)
 
 Owner explicitly accepted RP-00.2 with the known CTR Time Trial failure (#36) and authorized proceeding with RP-01. Gate `maintenance-accepted` is satisfied for Evolution development, not full emulator/game compatibility or general production rollout. Physical matrix remains 8/9 PASS, 1 FAIL; the exception stays open. Production application and controller pins stay unchanged. Do not update the other installations, merge main, publish releases, enable Dreamcast or migrate production data based on this decision.
+
+
+## RP-01 engineering audit (first checkpoint)
+
+Owner gate maintenance-accepted is recorded above. New feature branch follows the accepted maintenance checkpoint, without merge or production rollout. [Source inventory, API/persistence contract, priority findings, regression register and measurement protocol](RP01_ENGINEERING_AUDIT.md); [ADR-001](adr/001-persistence-boundary.md). Added an observational baseline collector to existing isolated Chromium/WebKit workflow, after real guest/browser checks and before updater mutation. CI and actual artifact/measurements not yet available. Full RP-01 gate remains open; no RP-02 code or database changes. CTR #36 remains open, Dreamcast #33 isolated, two other servers HOLD.

@@ -35,3 +35,15 @@ Use [the full specification](EVOLUTION_SPEC.md) for product-wide acceptance and 
 
 
 Owner decision 2026-12-14: `maintenance-accepted` for RP-01 development with the explicit CTR exception (#36); 6/6 controller CI and 8/9 physical scenarios passed. This does not waive general release or emulator compatibility gates. Keep deployed application SHA 9c03a699c4623f4971f1434fc9a8d13bca819999 and tested controller SHA d7afb388209a8b49d8d8b4504c71c02eeaeafc70 pinned.
+
+
+## RP-01
+
+| Check | Evidence required |
+| --- | --- |
+| Source inventory | Pinned current app/controller/checkpoint, standalone/edge/demo/player/admin dependency map and unversioned API inventory |
+| Regression register | CI and physical device evidence separated; CTR exception kept open; actual runtime/Range/input/fullscreen and rollback tests retained |
+| Persistence contract | Legacy inputs, IDs/save namespace, provenance, flags, paths and failure/rollback fixtures defined before migration |
+| Security and debt | Prioritized source findings, scoped remediation/disposition; no unsupported claim of exploit or completed fix |
+| Measurements | Isolated fixture count, runner/browser profile, latency and resource artifact, desktop/mobile screenshots; subsequent representative workload and physical profile evidence |
+| Gate | Exact audit SHA CI and baseline review; outstanding P0 dispositions and measurements resolved before baseline-accepted; no production modification |
