@@ -48,3 +48,46 @@ CI Validate, Security and Standalone Pilot passed; Runtime Browser Smoke run [48
 ### Deterministic Wake Lock test setup (0f38a95)
 
 [Runtime Browser Smoke run 48323032535](https://github.com/indie-master/retro-portal/actions/runs/48323032535/job/148370488305): all four other jobs passed; Chromium real CHD/PBP and Mega Drive audio, pause, fullscreen passed, as did catalog/image checks. WebKit CHD reached the end of real guest-frame and touch checks but failed the added requirement that at least one forced Wake Lock denial occur. The previous injection returned early when navigator.wakeLock was absent and depended on the native getter returning a mutable object. The exact reason for the zero count was not captured. Install an explicit page-local navigator.wakeLock getter in the test regardless of native availability, log setup, reads and denial count, and require the actual production compatibility handler's console message in addition to guest execution, touch and zero page errors. Keep the unmodified browser API for PBP and Mega Drive. No production code change; no relaxed assertions. The injection function was checked against both absent and inherited/native-style API models; actual WebKit CI remains required.
+
+
+## RP-00.2 transaction preparation
+
+The exact application candidate is PR #34 head `9c03a699c4623f4971f1434fc9a8d13bca819999`. All 3 workflows / 5 jobs passed ([CI 48324645356](https://github.com/indie-master/retro-portal/actions/runs/48324645356), [Runtime 48324645292](https://github.com/indie-master/retro-portal/actions/runs/48324645292), [Security 48324645300](https://github.com/indie-master/retro-portal/actions/runs/48324645300)). Logs confirm WebKit real CHD executed after a forced Wake Lock denial, PBP, Mega Drive controls/fullscreen, and the card identity/focus regression. The owner previously reported physical Tekken 3 play on RP-00.1, not on this candidate. CTR Europe race-load hang remains unresolved. Dreamcast remains separate PR #33, no public launch. No production authorization or stage acceptance.
+
+The controller supports a separate exact RP-00.1 -> RP-00.2 transaction. Candidate application and controller SHA are distinct. The only backend change is server.js exposing normalized publication state; the backend package, Dockerfile, Compose, Nginx, runtime and catalog templates are unchanged. Verify active image source against RP-00.1, derive a new local image by copying only the candidate server.js, verify complete backend source, image ancestry and configuration. No npm installation, runtime download or base-image update. Preserve active metadata policy and effective Compose configuration except image references. Snapshot checkout and image archive, compare complete durable data hashes/path ownership and permissions, public catalog projection, real admin routes with and without auth, served static bytes and readiness. Roll back to RP-00.1 on failure. New controller CI required, including real Docker success, pre-stop build failure, manual rollback with archived image reload, stale snapshot rejection and injected post-switch readiness failure. Physical device and owner acceptance remain required. See [operator procedure](ru/PRODUCTION_PILOT_RP002.md).
+
+
+### RP-00.2 first controller CI (38dfa30)
+
+CI Validate, Security, standalone-pilot and emulatorjs-browser passed (5/6 jobs). [rp002-pilot 149297045694](https://github.com/indie-master/retro-portal/actions/runs/48587241353/job/149297045694) installed RP-00 and upgraded to RP-00.1 successfully, then failed at the fixture's comparison with nonexistent RP-00.1 pilot-images.yml. RP-00.1 retained the original override and recorded its digest in user-data.sha256. Correct both the controller and fixture to use the real legacy snapshot contract, and use an ignored synthetic auxiliary catalog file so the clean checkout guard remains effective. Add refusal tests for an incorrect prior snapshot and altered override. No test assertions relaxed, no production changes; repeat CI required.
+
+
+### RP-00.2 transaction CI (50cea51)
+
+[Runtime job 149900289373](https://github.com/indie-master/retro-portal/actions/runs/48760910929/job/149900289373) passed wrong-record and override refusal, pre-stop build failure, actual upgrade to the pinned PR #34 application SHA, retained catalog/durable data and ownership, and manual rollback with archived image reload. The injected readiness failure restored the RP-00.1 checkout, images, data and API (independently verified by the fixture), but the controller reported ROLLBACK INCOMPLETE and left the snapshot state at snapshot-verified. Final state assertion correctly failed. The successful readiness branch used a bare Bash return; reproduced the EXIT-trap behavior locally with a minimal Bash script (nonzero inherited exit status despite successful pipeline; explicit return 0 fixes the reproduction). Return explicit success, log each final recovery check failure, compare a successfully fetched restored catalog file and require durable terminal state and successful automatic rollback log, while preserving the original nonzero deployment exit. Actual full Docker verification remains required. Other five jobs passed. No application or production changes.
+
+
+### RP-00.2 verified controller and physical pilot acceptance
+
+Controller `d7afb388209a8b49d8d8b4504c71c02eeaeafc70`: CI 48762180757, Security 48762180747 and [Runtime Browser Smoke 48762180814](https://github.com/indie-master/retro-portal/actions/runs/48762180814) all passed (6/6 jobs). [Actual transaction job 149904633210](https://github.com/indie-master/retro-portal/actions/runs/48762180814/job/149904633210) confirms exact target upgrade, wrong-record/override refusal, pre-stop build failure, manual archive rollback, automatic readiness-failure rollback and durable rolled-back state. Controller SHA remains the tested operational pin; this documentation-only checkpoint is not a new deployment candidate.
+
+Owner approved and performed the yacht-91 pilot upgrade. Operator diagnostics showed transaction lock FREE, new snapshot state active, exact application HEAD `9c03a699c4623f4971f1434fc9a8d13bca819999`, all three containers running, readiness ok/runtimeReady true, and a verified 4.1 GiB checkout archive plus 85 MiB image archive. About 59 GiB free remained. The verified snapshot is retained privately on the host. The owner reported that the snapshot operation was silent during several minutes of maintenance: add phase/progress reporting in a future tested controller revision, not a gratuitous production redeploy.
+
+| Physical scenario | Owner result |
+| --- | --- |
+| Catalog and artwork | PASS |
+| Library Manager authorization | PASS |
+| Mega Drive launch | PASS |
+| Tekken 3 desktop | PASS |
+| Tekken 3 iPhone | PASS |
+| Touch controls | PASS |
+| Sound, pause and resume | PASS |
+| Fullscreen entry and exit | PASS |
+| Crash Team Racing Time Trial | FAIL |
+
+8/9 passed; CTR remains a known pre-existing compatibility defect tracked in #36. Root cause and exact failing disc identity remain unverified. RP-00.2 stable maintenance scenarios and controlled pilot are verified, but complete compatibility acceptance is not claimed. Recommend accepting the stable baseline with this explicit exception, pending owner decision on the maintenance gate; RP-01 read-only inventory and regression baseline preparation can continue, without enabling experimental runtimes or starting architecture migration before the dependency gate is resolved. No mass rollout, release, main merge or other production changes approved. Other two installations and Dreamcast remain HOLD.
+
+
+### Owner maintenance gate decision (2026-12-14)
+
+Owner explicitly accepted RP-00.2 with the known CTR Time Trial failure (#36) and authorized proceeding with RP-01. Gate `maintenance-accepted` is satisfied for Evolution development, not full emulator/game compatibility or general production rollout. Physical matrix remains 8/9 PASS, 1 FAIL; the exception stays open. Production application and controller pins stay unchanged. Do not update the other installations, merge main, publish releases, enable Dreamcast or migrate production data based on this decision.
