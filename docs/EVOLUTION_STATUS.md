@@ -96,3 +96,8 @@ Owner explicitly accepted RP-00.2 with the known CTR Time Trial failure (#36) an
 ## RP-01 engineering audit (first checkpoint)
 
 Owner gate maintenance-accepted is recorded above. New feature branch follows the accepted maintenance checkpoint, without merge or production rollout. [Source inventory, API/persistence contract, priority findings, regression register and measurement protocol](RP01_ENGINEERING_AUDIT.md); [ADR-001](adr/001-persistence-boundary.md). Added an observational baseline collector to existing isolated Chromium/WebKit workflow, after real guest/browser checks and before updater mutation. CI and actual artifact/measurements not yet available. Full RP-01 gate remains open; no RP-02 code or database changes. CTR #36 remains open, Dreamcast #33 isolated, two other servers HOLD.
+
+
+### RP-01 second checkpoint
+
+Verified exact first audit HEAD `486797c872c2a3ef08a116ca44601aa641251e93`: 6/6 jobs PASS; initial 10-game baseline and artifact 16739867147 published. Added disposable 30/100/500-record load matrix (two repeats, one/four concurrent clients, process-cold/warm observations, restored fixture bytes/modes/IDs), read-only legacy JSON/asset contract tests, and P0 disposition proposals. New source/test/workflow commit requires its own CI. No real database migration, no production traffic, no deployment, no release. Full baseline gate remains open until actual load evidence and reference profiles are reviewed.

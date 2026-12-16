@@ -131,6 +131,9 @@ jobs:
           # Record the current isolated fixture baseline before updater mutation.
           export RP01_BASELINE_DIR="$RUNNER_TEMP/rp01-baseline"
           check rp01-baseline node tests/rp01-baseline.cjs
+          export RP01_DISPOSABLE_FIXTURE=1
+          check rp01-load node tests/rp01-catalog-load.cjs
+          unset RP01_DISPOSABLE_FIXTURE
           mapfile -t BASELINE_CONTAINERS < <(docker compose ps -q backend metadata web)
           test "${#BASELINE_CONTAINERS[@]}" -eq 3
           docker stats --no-stream --format '{{json .}}' "${BASELINE_CONTAINERS[@]}" > "$RP01_BASELINE_DIR/docker-stats.jsonl"

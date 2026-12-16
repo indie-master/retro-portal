@@ -119,3 +119,27 @@ Proposed comparison profile for RP-02 (not final capacity): small current fixtur
 - Source inventory/API/persistence/risk register and architecture boundary ADR: this checkpoint.
 - CI: exact new audit branch results and published baseline artifact required.
 - Remaining: inspect migration edge cases against synthetic fixtures; record actual baseline numbers and reference device/host profiles (read-only host inventory or isolated staging); review all P0 dispositions and regression coverage. Full RP-01 acceptance remains open. RP-02 implementation does not start until baseline gate.
+
+
+## Verified initial observation (486797c)
+
+All six jobs passed: [CI](https://github.com/indie-master/retro-portal/actions/runs/49263547085), [Security](https://github.com/indie-master/retro-portal/actions/runs/49263546438), [Runtime](https://github.com/indie-master/retro-portal/actions/runs/49263546445). [Baseline log](https://github.com/indie-master/retro-portal/actions/runs/49263546445/job/151563348692); [artifact 16739867147](https://github.com/indie-master/retro-portal/actions/runs/49263546445/artifacts/16739867147), upload verified, expires 2026-12-28; full ZIP not independently inspected.
+
+10 playable entries, 30 sequential requests per endpoint, 100 ms delay, Chromium 158.0.8127.88. Catalog p50/p95 7.35/10.59 ms, activity p50/p95 13.07/14.62 ms. First visible card desktop/mobile 252.48/205.85 ms, LCP candidate 269.73/156.49 ms. These are synthetic loopback observations, not physical iPhone or production load capacity.
+
+## Second checkpoint: controlled load and import contract
+
+The existing browser workflow runs a second collector after its initial catalog screenshots and before updater mutation. It temporarily replaces only the disposable CI runtime catalog with 30, 100, and 500 records based on the bundled lawful homebrew game, each with a unique copied ROM path and gameId. Two repeats per size; backend restart before each cold catalog sample (process/runtime cache cold, OS cache not necessarily cold). Warm catalog/activity tests use 20 requests per endpoint per profile at concurrency 1 and 4 with a 250 ms inter-batch delay. Validate exact ID set, publication and playability on every catalog response. Record latency samples/bytes and Docker point samples in catalog-load.json, verify original catalog hash, mode and public ID set in finally, and remove only the generated fixture directory. No throughput or peak RAM claims. The synthetic single-core/shared-cover model is not a multi-platform or physical-device benchmark. New CI results are required.
+
+The test-only legacy contract probe inspects raw JSON bytes, hashes original data, reports duplicate IDs/gameIds, invalid required fields and ambiguous flags, missing/shared files and path/symlink conflicts. Tests include both actual bundled templates, same-title variants, hidden/disabled/experimental entries, unknown data hash, repeatability, malformed input and containment. Missing files remain warnings rather than disappearing from the migration inventory. Strict noncanonical-path and nonnumeric-ID findings require explicit resolution, not silent coercion. This is NOT an importer: no PostgreSQL, writes to production data, transaction test or completed migration. File checks assume a quiescent source; runtime filesystem race protections and full metadata/image/stats/backup migration remain RP-02 responsibilities.
+
+### P0 disposition proposals (not fixes)
+
+| Finding | Disposition / gate | Verification required |
+| --- | --- | --- |
+| RP01-01 | RP-02 single persistence boundary before importing writable catalog; remove independent delete path; preserve purge semantics | Concurrent edit/delete and injected DB/file failure, no lost unrelated updates |
+| RP01-02 | First RP-02 security increment: shared auth guard, correct failure accumulation/expiry, delete parity; RP-06 extends to RBAC/MFA | Exact lockout threshold, expiry, trusted proxy identity and route parity; isolated tests |
+| RP01-03 | RP-02 contracts distinguish publication from access; RP-06/12 enforce asset authorization across direct URLs and edge before private accounts/catalog or public v1 release | Unauthorized Range/GET/HEAD denied where policy requires, public assets remain playable, no token in URL or logs |
+| RP01-04 | RP-02 migration must preserve stable game/save IDs and explicit variant identities; ambiguous source rows fail closed pending resolution | Duplicate ID, same title/different image, hidden/disabled records, repeatable import and rollback |
+
+No owner-approved risk waiver beyond the CTR exception. Existing production exposure is unchanged; the source findings are not resolved. Prioritize independently verified urgent maintenance fixes through separate approval if warranted. No RP-02 implementation starts until RP-01 exit gate. Physical FPS/INP and measured reference hardware remain outstanding; actual load CI and resource artifact must be reviewed before baseline acceptance.

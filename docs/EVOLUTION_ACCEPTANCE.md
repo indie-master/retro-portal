@@ -47,3 +47,6 @@ Owner decision 2026-12-14: `maintenance-accepted` for RP-01 development with the
 | Security and debt | Prioritized source findings, scoped remediation/disposition; no unsupported claim of exploit or completed fix |
 | Measurements | Isolated fixture count, runner/browser profile, latency and resource artifact, desktop/mobile screenshots; subsequent representative workload and physical profile evidence |
 | Gate | Exact audit SHA CI and baseline review; outstanding P0 dispositions and measurements resolved before baseline-accepted; no production modification |
+
+
+Second checkpoint adds mandatory legacy contract tests and the disposable CI catalog-load profile. Report actual counts, both repeats and concurrency levels, cold-process and warm latency, resource point samples, and restoration. A passing collector is not itself proof that every latency target or future migration gate is met. Review actual measurements, P0 disposition and remaining physical reference profiles before baseline-accepted.
