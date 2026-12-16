@@ -72,8 +72,13 @@ async function measure(endpoint, validate, concurrency) {
   // 4 requests per batch at most, <=16 requests/s on average; no rate-limit bypass.
   // Batch completion is awaited before the next batch; every response is checked.
   for (let i = 0; i < 20; i += concurrency) {
-    const batch = await Promise.all(Array.from({ length: concurrency }, () => get(endpoint)));
-    for (const result of batch) { validate(result.value); samples.push(result); }
+    const batch = await Promise.allSettled(Array.from({ length: concurrency }, () => get(endpoint)));
+    // Drain every in-flight request before failing and restoring the catalog.
+    for (const result of batch) {
+      if (result.status === 'rejected') throw result.reason;
+      validate(result.value.value);
+      samples.push(result.value);
+    }
     await pause(intervalMs);
   }
   return summary(samples, concurrency, intervalMs);
@@ -103,6 +108,8 @@ async function main() {
   const romRoot = await fs.realpath('games/roms');
   const rom = path.join(romRoot, seed.rom);
   assert.ok((await fs.lstat(rom)).isFile());
+  const seedBytes = await fs.readFile(rom);
+  assert.ok(seedBytes.length >= 16);
   const report = { schema: 1, kind: 'disposable-ci-catalog-load', complete: false,
     checkout: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
     runId: process.env.GITHUB_RUN_ID, seed: 'bundled homebrew, same core and cover; distinct copied ROM paths',
@@ -113,6 +120,9 @@ async function main() {
   const persist = () => fs.writeFile(reportPath, JSON.stringify(report, null, 2) + '\n', { mode: 0o600 });
   const directory = await fs.mkdtemp(path.join(romRoot, 'rp01-load-'));
   try {
+    // mkdtemp defaults to 0700; the separate Nginx worker must traverse
+    // this disposable directory, just like the normal ROM library.
+    await fs.chmod(directory, 0o755);
     const fixtures = [];
     for (let i = 1; i <= Math.max(...sizes); i++) {
       const suffix = String(i).padStart(4, '0');
@@ -151,6 +161,14 @@ async function main() {
         assert.equal(ready.value.runtimeReady, true);
         const detail = await get('/api/games/' + games[0].id);
         assert.equal(detail.value.game.id, games[0].id);
+        const rangeUrl = new URL(detail.value.game.romUrl, origin);
+        assert.equal(rangeUrl.origin, origin);
+        assert.ok(rangeUrl.pathname.startsWith('/roms/' + path.basename(directory) + '/'));
+        const range = await fetch(rangeUrl, { headers: { Range: 'bytes=0-15' },
+          signal: AbortSignal.timeout(10000), redirect: 'error' });
+        assert.equal(range.status, 206);
+        assert.equal(range.headers.get('content-range'), 'bytes 0-15/' + seedBytes.length);
+        assert.deepEqual(Buffer.from(await range.arrayBuffer()), seedBytes.subarray(0, 16));
         const results = [];
         for (const concurrency of concurrencyLevels) {
           const catalog = await measure('/api/games', validateCatalog, concurrency);
