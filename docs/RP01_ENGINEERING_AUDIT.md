@@ -143,3 +143,8 @@ The test-only legacy contract probe inspects raw JSON bytes, hashes original dat
 | RP01-04 | RP-02 migration must preserve stable game/save IDs and explicit variant identities; ambiguous source rows fail closed pending resolution | Duplicate ID, same title/different image, hidden/disabled records, repeatable import and rollback |
 
 No owner-approved risk waiver beyond the CTR exception. Existing production exposure is unchanged; the source findings are not resolved. Prioritize independently verified urgent maintenance fixes through separate approval if warranted. No RP-02 implementation starts until RP-01 exit gate. Physical FPS/INP and measured reference hardware remain outstanding; actual load CI and resource artifact must be reviewed before baseline acceptance.
+
+
+## Verified load evidence and RP-01 gate
+
+See [RP01_BASELINE_RESULTS.md](RP01_BASELINE_RESULTS.md) for the downloaded and inspected artifact, exact SHA/tree, measured 12-profile matrix, cold samples, resource points, reported reference devices and limitations. All six jobs passed for `6267c93bb63e7d219463201ac0182b930b481b12`; five new legacy tests passed and the disposable catalog was restored exactly. The baseline gate is accepted for engineering development only. Known P0 obligations, actual device performance, fresh production sizing and later-stage release tests remain explicitly open. [RP-02 implementation sequence](RP02_IMPLEMENTATION_PLAN.md) is a plan, not implemented architecture.

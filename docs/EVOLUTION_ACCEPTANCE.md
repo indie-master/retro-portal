@@ -50,3 +50,8 @@ Owner decision 2026-12-14: `maintenance-accepted` for RP-01 development with the
 
 
 Second checkpoint adds mandatory legacy contract tests and the disposable CI catalog-load profile. Report actual counts, both repeats and concurrency levels, cold-process and warm latency, resource point samples, and restoration. A passing collector is not itself proof that every latency target or future migration gate is met. Review actual measurements, P0 disposition and remaining physical reference profiles before baseline-accepted.
+
+
+### RP-01 disposition, 2026-12-16
+
+Engineering baseline accepted against exact tested audit head `6267c93bb63e7d219463201ac0182b930b481b12` (6/6 jobs; identical PR merge tree). Reviewed artifact and observed load, legacy contract, source inventory, regression evidence and reference profiles in [RP01_BASELINE_RESULTS.md](RP01_BASELINE_RESULTS.md). Open P0 findings are mandatory later-stage acceptance conditions rather than fixed defects or approved production risks. Actual physical performance and fresh production sizing are required before dependent feature/rollout acceptance; no production capacity claim. [RP-02 sequence](RP02_IMPLEMENTATION_PLAN.md) defines next development increments and checks; architecture-accepted not granted.
