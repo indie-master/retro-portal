@@ -35,3 +35,23 @@ Use [the full specification](EVOLUTION_SPEC.md) for product-wide acceptance and 
 
 
 Owner decision 2026-12-14: `maintenance-accepted` for RP-01 development with the explicit CTR exception (#36); 6/6 controller CI and 8/9 physical scenarios passed. This does not waive general release or emulator compatibility gates. Keep deployed application SHA 9c03a699c4623f4971f1434fc9a8d13bca819999 and tested controller SHA d7afb388209a8b49d8d8b4504c71c02eeaeafc70 pinned.
+
+
+## RP-01
+
+| Check | Evidence required |
+| --- | --- |
+| Source inventory | Pinned current app/controller/checkpoint, standalone/edge/demo/player/admin dependency map and unversioned API inventory |
+| Regression register | CI and physical device evidence separated; CTR exception kept open; actual runtime/Range/input/fullscreen and rollback tests retained |
+| Persistence contract | Legacy inputs, IDs/save namespace, provenance, flags, paths and failure/rollback fixtures defined before migration |
+| Security and debt | Prioritized source findings, scoped remediation/disposition; no unsupported claim of exploit or completed fix |
+| Measurements | Isolated fixture count, runner/browser profile, latency and resource artifact, desktop/mobile screenshots; subsequent representative workload and physical profile evidence |
+| Gate | Exact audit SHA CI and baseline review; outstanding P0 dispositions and measurements resolved before baseline-accepted; no production modification |
+
+
+Second checkpoint adds mandatory legacy contract tests and the disposable CI catalog-load profile. Report actual counts, both repeats and concurrency levels, cold-process and warm latency, resource point samples, and restoration. A passing collector is not itself proof that every latency target or future migration gate is met. Review actual measurements, P0 disposition and remaining physical reference profiles before baseline-accepted.
+
+
+### RP-01 disposition, 2026-12-16
+
+Engineering baseline accepted against exact tested audit head `6267c93bb63e7d219463201ac0182b930b481b12` (6/6 jobs; identical PR merge tree). Reviewed artifact and observed load, legacy contract, source inventory, regression evidence and reference profiles in [RP01_BASELINE_RESULTS.md](RP01_BASELINE_RESULTS.md). Open P0 findings are mandatory later-stage acceptance conditions rather than fixed defects or approved production risks. Actual physical performance and fresh production sizing are required before dependent feature/rollout acceptance; no production capacity claim. [RP-02 sequence](RP02_IMPLEMENTATION_PLAN.md) defines next development increments and checks; architecture-accepted not granted.

@@ -128,6 +128,15 @@ jobs:
             --mount "type=bind,src=$RUNNER_TEMP/retro-playwright,dst=/opt/retro-playwright,readonly" \
             --mount "type=bind,src=$PSX_FIXTURES,dst=/fixtures,readonly" \
             --workdir /work "$WEBKIT_IMAGE" node tests/mobile-psx-browser-smoke.cjs webkit
+          # Record the current isolated fixture baseline before updater mutation.
+          export RP01_BASELINE_DIR="$RUNNER_TEMP/rp01-baseline"
+          check rp01-baseline node tests/rp01-baseline.cjs
+          export RP01_DISPOSABLE_FIXTURE=1
+          check rp01-load node tests/rp01-catalog-load.cjs
+          unset RP01_DISPOSABLE_FIXTURE
+          mapfile -t BASELINE_CONTAINERS < <(docker compose ps -q backend metadata web)
+          test "${#BASELINE_CONTAINERS[@]}" -eq 3
+          docker stats --no-stream --format '{{json .}}' "${BASELINE_CONTAINERS[@]}" > "$RP01_BASELINE_DIR/docker-stats.jsonl"
           curl -fsS http://127.0.0.1:18091/emulatorjs-mobile-loader.js | grep -q 'mobileDiscStream'
           curl -fsS http://127.0.0.1:18091/mobile-disc-stream.js | grep -q 'CHUNK_BYTES'
 
@@ -161,6 +170,15 @@ jobs:
             echo 'Unexpected duplicate ISO MIME warning' >&2
             exit 1
           fi
+
+      - name: Upload RP-01 synthetic baseline evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rp01-baseline
+          path: ${{ runner.temp }}/rp01-baseline/
+          if-no-files-found: ignore
+          retention-days: 14
 
   standalone-pilot:
     runs-on: ubuntu-latest
