@@ -41,10 +41,10 @@ printf '%s\n' 'PASS: non-root internal network, concurrent migrations, checksum 
 
 
 # Import only into newly created separate databases; CI checkout is read-only.
-for name in runtime template preset nonempty restored; do
+for name in runtime template preset nonempty restored reader; do
   "${compose[@]}" exec -T postgres sh -ec 'export PGPASSWORD="$POSTGRES_PASSWORD"; createdb -h 127.0.0.1 -U "$POSTGRES_USER" "$1"' sh "rp02_import_$name"
 done
-"${compose[@]}" run --rm -T -v "$PWD:/bundled:ro" migrate node --test db/test/inventory.test.js db/test/import.test.js
+"${compose[@]}" run --rm -T -v "$PWD:/bundled:ro" migrate node --test db/test/inventory.test.js db/test/import.test.js db/test/catalog-reader.test.js
 "${compose[@]}" run --rm -T -e RP_DB_NAME=rp02_import_template migrate node db/test/snapshot.js > "$work/import-source.json"
 "${compose[@]}" exec -T postgres sh -ec 'export PGPASSWORD="$POSTGRES_PASSWORD"; pg_dump -Fc -h 127.0.0.1 -U "$POSTGRES_USER" rp02_import_template' > "$work/import.dump"
 test -s "$work/import.dump"
