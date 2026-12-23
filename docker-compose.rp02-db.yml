@@ -1,0 +1,47 @@
+# Isolated schema development only; never combine with deployed Compose.
+services:
+  postgres:
+    image: postgres:17-bookworm@sha256:b05ed042e6779f57c6a9b67eb475035c254a7ac8b6dfb1280491aa5bd83da3b8
+    user: "999:999"
+    environment:
+      POSTGRES_USER: rp02_admin
+      POSTGRES_DB: rp02_schema
+      POSTGRES_PASSWORD: "${RP02_DB_PASSWORD:?Set an isolated staging password}"
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256 --auth-local=scram-sha-256
+    volumes:
+      - schema-data:/var/lib/postgresql/data
+    tmpfs:
+      - /var/run/postgresql:uid=999,gid=999,mode=0770
+      - /tmp:mode=1777
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U rp02_admin -d rp02_schema"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    networks: [database]
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+  migrate:
+    build:
+      context: ./backend
+    user: "1000:1000"
+    command: ["node", "db/cli.js"]
+    read_only: true
+    tmpfs: ["/tmp:mode=1777"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      RP_DB_HOST: postgres
+      RP_DB_NAME: rp02_schema
+      RP_DB_USER: rp02_admin
+      RP_DB_PASSWORD: "${RP02_DB_PASSWORD:?Set an isolated staging password}"
+      RP_DB_INTERNAL_STAGING: "1"
+    networks: [database]
+    depends_on:
+      postgres:
+        condition: service_healthy
+networks:
+  database:
+    internal: true
+volumes:
+  schema-data:
