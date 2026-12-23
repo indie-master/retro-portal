@@ -38,3 +38,23 @@ test -s "$work/schema.dump"
 "${compose[@]}" run --rm -T -e RP_DB_NAME=rp02_restore migrate node db/test/snapshot.js > "$work/restored.json"
 cmp "$work/source.json" "$work/restored.json"
 printf '%s\n' 'PASS: non-root internal network, concurrent migrations, checksum drift, rollback, constraints, optimistic concurrency, pg_dump/pg_restore and exact logical snapshot.'
+
+
+# Import only into newly created separate databases; CI checkout is read-only.
+for name in runtime template preset nonempty restored; do
+  "${compose[@]}" exec -T postgres sh -ec 'export PGPASSWORD="$POSTGRES_PASSWORD"; createdb -h 127.0.0.1 -U "$POSTGRES_USER" "$1"' sh "rp02_import_$name"
+done
+"${compose[@]}" run --rm -T -v "$PWD:/bundled:ro" migrate node --test db/test/inventory.test.js db/test/import.test.js
+"${compose[@]}" run --rm -T -e RP_DB_NAME=rp02_import_template migrate node db/test/snapshot.js > "$work/import-source.json"
+"${compose[@]}" exec -T postgres sh -ec 'export PGPASSWORD="$POSTGRES_PASSWORD"; pg_dump -Fc -h 127.0.0.1 -U "$POSTGRES_USER" rp02_import_template' > "$work/import.dump"
+test -s "$work/import.dump"
+(cd "$work"; sha256sum import.dump > import.dump.sha256; sha256sum -c import.dump.sha256)
+"${compose[@]}" exec -T postgres sh -ec 'export PGPASSWORD="$POSTGRES_PASSWORD"; pg_restore --exit-on-error --single-transaction -h 127.0.0.1 -U "$POSTGRES_USER" -d rp02_import_restored' < "$work/import.dump"
+"${compose[@]}" run --rm -T -e RP_DB_NAME=rp02_import_restored -v "$PWD:/bundled:ro" migrate node db/import-cli.js import template /bundled > "$work/repeat.json"
+python3 - "$work/repeat.json" <<'ENDPY'
+import json, sys
+assert json.load(open(sys.argv[1]))['status'] == 'unchanged'
+ENDPY
+"${compose[@]}" run --rm -T -e RP_DB_NAME=rp02_import_restored migrate node db/test/snapshot.js > "$work/import-restored.json"
+cmp "$work/import-source.json" "$work/import-restored.json"
+echo 'PASS: actual bundled imports, interrupted transaction recovery, deterministic repeat, verified imported DB restore.'
