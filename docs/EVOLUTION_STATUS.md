@@ -122,3 +122,28 @@ Parent RP02-01 `ca0e6c50407e5409fdd2a2de8ebf3dcaa9cdcea7` verified against PR #3
 ## RP02-03 legacy catalog import candidate
 
 PR #39 parent `12d9c4636ae353c6883386524be022c9a662062a` verified with 7/7 hosted jobs passing. This stacked development branch adds an explicit offline, staging-only importer, deterministic game and variant identities, legacy save keys, asset inventory and hashes, atomic transaction and durable import ledger, and source/target drift detection. [ADR-004](adr/004-legacy-import.md) defines the operator contract and rollback limits. Local 20/20 regression and inventory tests passed; hosted PostgreSQL interruption, concurrency, bundled catalog, and backup/restore tests are required for acceptance. JSON remains the only live runtime backend. No production modification, main merge, or release.
+
+
+### RP02-03 verified development gate (2026-12-24)
+
+PR #40 exact HEAD `b93a9643884650c6ff6d440b9c9990fc2075ce23`: CI [51431571433](https://github.com/indie-master/retro-portal/actions/runs/51431571433), Security [51431571364](https://github.com/indie-master/retro-portal/actions/runs/51431571364), Runtime [51431571515](https://github.com/indie-master/retro-portal/actions/runs/51431571515) verified on GitHub; all 7 jobs concluded success. The PR records actual PostgreSQL/import and restore evidence and grants GO for RP02-04 development only. It is draft and unmerged. The owner reconfirmed the authority of the specification, roadmap, acceptance, status and AGENTS.md; no change to requirements, plan or criteria is authorized.
+
+## RP02-04 — first read-path increment
+
+Stacked branch from the verified RP02-03 HEAD, not main. Select only requested records for legacy detail/play and per-game admin responses, and hydrate only the union of the two top-six ranked ID sets for activity. Reuse the existing runtime/filesystem readiness checks, response projection, placeholder and order; retain the legacy rank-before-visibility behavior. Read the catalog once for activity even if the ranking is empty so corrupt/missing catalog data does not silently pass. The new internal imported-PostgreSQL reader provides parameterized exact legacy-ID lookup and bounded cursor pages; discovery candidates are not authorization or readiness. It does not activate PostgreSQL in the live HTTP runtime and performs no writes.
+
+Local Node 24: 25 targeted source/contract tests PASS, syntax checks PASS. Hosted CI is required on this increment; actual PostgreSQL reader test is wired into the isolated database job. Full RP02-04 remains open: transactional write repository and recovery of cross-filesystem operations, live compatible PostgreSQL HTTP/WS integration, new versioned public pagination contract, identical 30/100/500 fixture measurements including constrained/sustained profile, and full compatibility evidence. No change to roadmap, acceptance criteria, production, main or release. JSON remains the only live writer; RP02-05 is not authorized by this checkpoint.
+
+### RP02-04 first increment verified (2026-12-24)
+
+Application candidate `f08d84402d6ebbca1836bca40c97b4d73b41b8f7` in draft PR #41: all 7/7 hosted jobs concluded success; PR merge checkout `7345625af73834296945b413ad85e52d3ddb46b9` and candidate have identical tree `43abe9c4e81d3274bb8e6b19391dc6224f70c467`. [CI](https://github.com/indie-master/retro-portal/actions/runs/51445399552), [Security](https://github.com/indie-master/retro-portal/actions/runs/51445399457), [Runtime](https://github.com/indie-master/retro-portal/actions/runs/51445399422). Reviewed real [PostgreSQL log](https://github.com/indie-master/retro-portal/actions/runs/51445399552/job/158973143016): 5/5 schema and 9/9 import/inventory/read tests passed; exact logical restoration and repeat import passed. Reviewed [browser/load job](https://github.com/indie-master/retro-portal/actions/runs/51445399422/job/158973142319): real guest Chromium and WebKit checks, activity card/image/focus regression, 12 load profiles and exact fixture restoration passed. Both standalone pilot jobs passed; dependency audit and CodeQL passed.
+
+Comparison against the documented RP-01 baseline, same synthetic fixture sizes and 4 concurrent clients, two repeats (p95 ranges, ms):
+
+| Entries | Prior activity | Current activity | Prior catalog | Current catalog |
+| ---: | ---: | ---: | ---: | ---: |
+| 30 | 31.55–31.97 | 4.26–5.00 | 26.99–27.73 | 37.23–38.15 |
+| 100 | 80.20–81.17 | 5.30–5.71 | 43.66–44.79 | 54.93–58.39 |
+| 500 | 331.07–335.43 | 9.67–9.92 | 209.36–215.17 | 206.49–214.42 |
+
+All current catalog samples met the preliminary 300 ms target. Activity improved markedly; the 30/100-entry catalog timings increased on this different CI run, so no claim of universal performance improvement or production capacity. Catalog sizes unchanged at 28862/96203/481403 bytes. The new run produced artifact 17709608843; this checkpoint uses the directly reviewed job log, not a downloaded/independently verified artifact. Constrained and sustained resource profiles, mixed-platform runtime evidence, and integrated PostgreSQL read/write HTTP/WS and file recovery remain outstanding. First read-path increment verified; GO only for the remaining RP02-04 work, not RP02-05 or production. This checkpoint changes documentation only; the exact executable candidate is the SHA above.

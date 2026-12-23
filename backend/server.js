@@ -2,6 +2,7 @@ import http from 'node:http';
 import { createAdminGuard } from './admin-auth.js';
 import { createCatalogRepository, createStatsRepository } from './json-repository.js';
 import { createLibraryDelete } from './library-delete.js';
+import { createCatalogReader, readActivity } from './catalog-reader.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -191,18 +192,6 @@ async function recordLaunch(gameId, sessionId) {
   return true;
 }
 
-async function popularGames(days = 7, limit = 6) {
-  const cutoff = Date.now() - days * 24 * 3600_000;
-  const stats = await loadStats();
-  const counts = {};
-  for (const item of stats.launches) if (item.ts >= cutoff && typeof item.gameId === 'string') counts[item.gameId] = (counts[item.gameId] || 0) + 1;
-  const games = await getPublicGames();
-  return Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, limit).map(([id, launches]) => {
-    const game = games.find((g) => g.id === id);
-    return game ? { id, title: game.title, system: game.system, cover: game.cover, launches } : null;
-  }).filter(Boolean);
-}
-
 /** @returns {Promise<import("../shared/legacy-api.js").AdminGame>} */
 async function hydrateGame(game) {
   const romFile = await fileDetails(ROM_ROOT, game.rom);
@@ -263,15 +252,10 @@ async function hydrateGame(game) {
   };
 }
 
-async function getGames() { return Promise.all((await loadCatalog()).filter((g) => g.enabled !== false).map(hydrateGame)); }
-async function getPublicGames() {
-  const games = (await getGames()).filter(game => game.publicVisible);
-  const placeholder = games.some(game => !game.cover)
-    ? await availableImage(PLACEHOLDER_COVER, 'cover') : '';
-  return games.map(({ screenshotStatus, pendingMetadata, ...game }) => ({
-    ...game, cover: game.cover || placeholder
-  }));
-}
+const { getGames, getPublicGames, getGame, getPublicGame } = createCatalogReader({
+  readCatalog: loadCatalog, hydrate: hydrateGame,
+  placeholderCover: () => availableImage(PLACEHOLDER_COVER, 'cover')
+});
 
 function presetMatches(preset, fileName, systemLabel) {
   if (preset.system !== systemLabel) return false;
@@ -513,7 +497,7 @@ async function uploadLibraryImage(req, gameId, screenshotKind = null) {
     }
     return true;
   });
-  const game = (await getGames()).find(item => item.id === gameId);
+  const game = await getGame(gameId);
   return { [imageKind]: changed ? image : screenshotKind ? null : game?.cover, bytes: bytes.length, sha256: digest, changed, game };
 }
 
@@ -560,7 +544,7 @@ async function fetchWikipediaHistory(title) {
 }
 
 async function buildMetadataProposal(gameId) {
-  const hydrated = (await getGames()).find((game) => game.id === gameId);
+  const hydrated = await getGame(gameId);
   if (!hydrated) throw Object.assign(new Error('game-not-found'), { status: 404 });
   let proposal = { title: hydrated.title, year: hydrated.year, players: hydrated.players, description: hydrated.description, history: hydrated.history, cover: hydrated.cover, sources: [], proposedAt: new Date().toISOString() };
   if (THEGAMESDB_API_KEY) {
@@ -614,7 +598,7 @@ async function approveMetadata(gameId) {
     game.metadataSource = Array.isArray(p.sources) ? p.sources.join('+').toLowerCase() : 'approved';
     delete game.pendingMetadata;
   });
-  return (await getGames()).find((game) => game.id === gameId);
+  return getGame(gameId);
 }
 
 async function rejectMetadata(gameId) {
@@ -623,7 +607,7 @@ async function rejectMetadata(gameId) {
     if (!game) throw Object.assign(new Error('game-not-found'), { status: 404 });
     delete game.pendingMetadata;
   });
-  return (await getGames()).find((game) => game.id === gameId);
+  return getGame(gameId);
 }
 
 async function patchGame(gameId, body, automated = false) {
@@ -649,7 +633,7 @@ async function patchGame(gameId, body, automated = false) {
     }
     if (manual.size) game.manualMetadataFields = [...manual];
   });
-  return (await getGames()).find((game) => game.id === gameId);
+  return getGame(gameId);
 }
 
 async function biosInventory() {
@@ -664,7 +648,7 @@ function aggregatePresence() {
     const existing = sessions.get(key);
     if (!existing || (!existing.gameId && state.gameId)) sessions.set(key, state);
   }
-  const byGame = {};
+  const byGame = Object.create(null);
   let playing = 0;
   for (const state of sessions.values()) if (state.gameId) { playing += 1; byGame[state.gameId] = (byGame[state.gameId] || 0) + 1; }
   return { online: sessions.size, playing, byGame };
@@ -677,13 +661,12 @@ function broadcastPresence() {
 
 /** @returns {Promise<import("../shared/legacy-api.js").Activity>} */
 async function activityPayload() {
-  const presence = aggregatePresence();
-  const games = await getPublicGames();
-  const current = Object.entries(presence.byGame).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([id, players]) => {
-    const game = games.find((g) => g.id === id);
-    return game ? { id, title: game.title, system: game.system, cover: game.cover, players } : null;
-  }).filter(Boolean);
-  return { ...presence, current, popular7d: await popularGames(7, 6), real: true };
+  return readActivity({
+    presence: aggregatePresence(),
+    launches: (await loadStats()).launches,
+    cutoff: Date.now() - 7 * 24 * 3600_000,
+    getPublicGames
+  });
 }
 
 const server = http.createServer(async (req, res) => {
@@ -699,12 +682,12 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/api/games' && req.method === 'GET') return json(res, 200, { games: await getPublicGames() });
     if (url.pathname.startsWith('/api/games/') && req.method === 'GET') {
       const id = decodeURIComponent(url.pathname.slice('/api/games/'.length));
-      const game = (await getPublicGames()).find((item) => item.id === id);
+      const game = await getPublicGame(id);
       return game ? json(res, 200, { game }) : json(res, 404, { error: 'game-not-found' });
     }
     if (url.pathname.startsWith('/api/play/') && req.method === 'POST') {
       const id = decodeURIComponent(url.pathname.slice('/api/play/'.length)).slice(0, 120);
-      const game = (await getPublicGames()).find((item) => item.id === id);
+      const game = await getPublicGame(id);
       if (!game) return json(res, 404, { error: 'game-not-found' });
       const sessionId = cleanText(req.headers['x-session-id'], 100);
       await recordLaunch(id, sessionId);
