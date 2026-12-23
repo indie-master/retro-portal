@@ -1,4 +1,7 @@
 import http from 'node:http';
+import { createAdminGuard } from './admin-auth.js';
+import { createCatalogRepository, createStatsRepository } from './json-repository.js';
+import { createLibraryDelete } from './library-delete.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -24,10 +27,11 @@ const MAX_COVER_BYTES = 8 * 1024 * 1024;
 const MAX_JSON_BYTES = 128 * 1024;
 const MAX_TEXT = 8000;
 const clients = new Map();
-const authFailures = new Map();
+const adminGuard = createAdminGuard({ token: ADMIN_TOKEN, trustedProxyHost: process.env.TRUSTED_PROXY_HOST });
+const catalogRepository = createCatalogRepository(CATALOG_FILE);
+const statsRepository = createStatsRepository(STATS_FILE);
+const removeLibraryEntry = createLibraryDelete({ repository: catalogRepository, romRoot: ROM_ROOT, coverRoot: COVER_ROOT });
 const playRate = new Map();
-let catalogWriteQueue = Promise.resolve();
-let statsWriteQueue = Promise.resolve();
 
 const SYSTEMS = {
   megadrive: { label: 'Mega Drive', dir: 'megadrive', core: 'segaMD', controlScheme: 'segaMD', engine: 'emulatorjs', extensions: ['.bin', '.md', '.gen', '.zip'], bios: [] },
@@ -67,10 +71,6 @@ function json(res, code, payload) {
     'x-content-type-options': 'nosniff'
   });
   res.end(JSON.stringify(payload));
-}
-
-function clientIp(req) {
-  return String(req.headers['x-real-ip'] || req.socket.remoteAddress || '').slice(0, 128);
 }
 
 function cleanText(value, max = MAX_TEXT) {
@@ -127,43 +127,6 @@ function systemKeyByLabel(label) {
   return Object.entries(SYSTEMS).find(([, cfg]) => cfg.label.toLowerCase() === needle)?.[0] || null;
 }
 
-function adminConfigured() { return ADMIN_TOKEN.length >= 16; }
-
-function authBlocked(req) {
-  const key = clientIp(req);
-  const item = authFailures.get(key);
-  if (!item) return false;
-  if (item.until <= Date.now()) { authFailures.delete(key); return false; }
-  return true;
-}
-
-function noteAuthFailure(req) {
-  const key = clientIp(req);
-  const now = Date.now();
-  const item = authFailures.get(key) || { count: 0, until: 0, first: now };
-  if (now - item.first > 10 * 60_000) { item.count = 0; item.first = now; }
-  item.count += 1;
-  if (item.count >= 8) item.until = now + 15 * 60_000;
-  authFailures.set(key, item);
-}
-
-function isAdmin(req) {
-  if (!adminConfigured() || authBlocked(req)) return false;
-  const auth = String(req.headers.authorization || '');
-  const supplied = auth.startsWith('Bearer ') ? auth.slice(7) : String(req.headers['x-admin-token'] || '');
-  if (!supplied) return false;
-  const a = Buffer.from(ADMIN_TOKEN);
-  const b = Buffer.from(supplied);
-  return a.length === b.length && crypto.timingSafeEqual(a, b);
-}
-
-function requireAdmin(req, res) {
-  if (!adminConfigured()) { json(res, 503, { error: 'admin-disabled' }); return false; }
-  if (authBlocked(req)) { json(res, 429, { error: 'too-many-auth-failures' }); return false; }
-  if (!isAdmin(req)) { noteAuthFailure(req); json(res, 401, { error: 'unauthorized' }); return false; }
-  return true;
-}
-
 async function readJsonBody(req, limit = MAX_JSON_BYTES) {
   let bytes = 0;
   const chunks = [];
@@ -205,14 +168,7 @@ async function fileExists(root, value) {
   return Boolean(await fileDetails(root, value));
 }
 
-async function loadCatalogData() {
-  const raw = await fs.readFile(CATALOG_FILE, 'utf8');
-  const parsed = JSON.parse(raw);
-  if (!Array.isArray(parsed.games)) throw new Error('catalog.games must be an array');
-  return parsed;
-}
-
-async function loadCatalog() { return (await loadCatalogData()).games; }
+async function loadCatalog() { return (await catalogRepository.read()).games; }
 
 async function loadPresets() {
   try {
@@ -221,45 +177,9 @@ async function loadPresets() {
   } catch { return []; }
 }
 
-async function saveCatalogData(data) {
-  const dir = path.dirname(CATALOG_FILE);
-  const tmp = path.join(dir, `.games.${process.pid}.${Date.now()}.tmp`);
-  await fs.writeFile(tmp, `${JSON.stringify(data, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
-  await fs.rename(tmp, CATALOG_FILE);
-}
-
-function mutateCatalog(mutator) {
-  const task = catalogWriteQueue.then(async () => {
-    const data = await loadCatalogData();
-    const result = await mutator(data);
-    await saveCatalogData(data);
-    return result;
-  });
-  catalogWriteQueue = task.catch(() => {});
-  return task;
-}
-
-async function loadStats() {
-  try {
-    const parsed = JSON.parse(await fs.readFile(STATS_FILE, 'utf8'));
-    return { launches: Array.isArray(parsed.launches) ? parsed.launches : [] };
-  } catch { return { launches: [] }; }
-}
-
-function mutateStats(mutator) {
-  const task = statsWriteQueue.then(async () => {
-    const data = await loadStats();
-    const result = await mutator(data);
-    const cutoff = Date.now() - 90 * 24 * 3600_000;
-    data.launches = data.launches.filter((item) => Number(item.ts) >= cutoff).slice(-20000);
-    const tmp = `${STATS_FILE}.${process.pid}.${Date.now()}.tmp`;
-    await fs.writeFile(tmp, `${JSON.stringify(data)}\n`, { encoding: 'utf8', mode: 0o600 });
-    await fs.rename(tmp, STATS_FILE);
-    return result;
-  });
-  statsWriteQueue = task.catch(() => {});
-  return task;
-}
+const mutateCatalog = catalogRepository.mutate;
+const loadStats = statsRepository.read;
+const mutateStats = statsRepository.mutate;
 
 async function recordLaunch(gameId, sessionId) {
   const sid = cleanText(sessionId, 100) || 'anonymous';
@@ -283,6 +203,7 @@ async function popularGames(days = 7, limit = 6) {
   }).filter(Boolean);
 }
 
+/** @returns {Promise<import("../shared/legacy-api.js").AdminGame>} */
 async function hydrateGame(game) {
   const romFile = await fileDetails(ROM_ROOT, game.rom);
   const installed = Boolean(romFile);
@@ -754,6 +675,7 @@ function broadcastPresence() {
   for (const [ws] of clients) if (ws.readyState === WebSocket.OPEN) ws.send(payload);
 }
 
+/** @returns {Promise<import("../shared/legacy-api.js").Activity>} */
 async function activityPayload() {
   const presence = aggregatePresence();
   const games = await getPublicGames();
@@ -790,7 +712,18 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (url.pathname.startsWith('/api/admin/')) {
-      if (!requireAdmin(req, res)) return;
+      const denied = await adminGuard.authorize(req);
+      if (denied) return json(res, denied.status, { error: denied.error });
+      if (url.pathname.startsWith('/api/admin/library/') && req.method === 'DELETE') {
+        try {
+          const id = decodeURIComponent(url.pathname.slice('/api/admin/library/'.length)).slice(0, 180);
+          return json(res, 200, await removeLibraryEntry(id, url.searchParams.get('purge') === '1'));
+        } catch (error) {
+          if (error.status === 404) return json(res, 404, { error: 'game-not-found' });
+          console.error('[library-delete]', error?.stack || error);
+          return json(res, 500, { error: 'library-delete-failed' });
+        }
+      }
       if (url.pathname === '/api/admin/status' && req.method === 'GET') {
         const games = await getGames();
         return json(res, 200, {
@@ -898,7 +831,7 @@ heartbeat.unref();
 setInterval(() => {
   const now = Date.now();
   for (const [key, value] of playRate) if (now - value > 30 * 60_000) playRate.delete(key);
-  for (const [key, value] of authFailures) if (value.until && value.until < now) authFailures.delete(key);
+  adminGuard.prune(now);
 }, 10 * 60_000).unref();
 
 server.listen(PORT, '0.0.0.0', () => console.log(`Retro Portal backend listening on :${PORT}`));

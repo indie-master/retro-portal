@@ -35,6 +35,12 @@ jobs:
           node scripts/mobile-player-smoke.mjs
           node scripts/mobile-disc-stream-smoke.mjs
           node --test tests/library-images.test.mjs tests/rp01-legacy-contract.test.cjs
+      - name: RP02-01 API and persistence contracts
+        run: |
+          npm install --prefix backend --ignore-scripts --no-audit --no-fund
+          node --test tests/rp02-foundation.test.mjs tests/rp02-http.test.mjs
+          npm exec --yes --package typescript@5.9.3 -- tsc --strict --noEmit --target ES2022 shared/legacy-api.ts
+          python3 -m json.tool docs/api/legacy-openapi.json >/dev/null
       - name: JSON and catalog
         run: |
           python3 -m json.tool catalog/games.json >/dev/null

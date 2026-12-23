@@ -25,6 +25,7 @@ services:
       SCREENSHOT_ROOT: /screenshots
       PUBLIC_ROOT: /public
       ADMIN_TOKEN: "${ADMIN_TOKEN:-}"
+      TRUSTED_PROXY_HOST: web
       THEGAMESDB_API_KEY: "${THEGAMESDB_API_KEY:-}"
       WIKIPEDIA_METADATA: "${WIKIPEDIA_METADATA:-1}"
       ALLOW_ZIP_ROMS: "${ALLOW_ZIP_ROMS:-0}"
