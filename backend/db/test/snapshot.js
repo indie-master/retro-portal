@@ -5,7 +5,7 @@ try {
   const snapshot = await transaction(pool, async c => {
     await c.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
     const result = {};
-    for (const table of ['platforms','games','rom_assets','bios_assets','game_variants','variant_bios','artwork','daily_launch_counts']) {
+    for (const table of ['platforms','games','rom_assets','bios_assets','game_variants','variant_bios','artwork','daily_launch_counts','unmatched_launch_counts','legacy_import']) {
       // Identifiers are fixed, not external input.
       const { rows } = await c.query(`SELECT to_jsonb(t) AS row FROM retro.${table} t ORDER BY to_jsonb(t)::text`);
       result[table] = rows.map(r=>r.row);
