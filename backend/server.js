@@ -8,7 +8,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
 import { emulatorRuntimeReady, standaloneRuntimeReady } from './emulator-runtime.js';
-import { availableImage, gameImages, IMAGE_TYPES, PLACEHOLDER_COVER, SCREENSHOT_KINDS } from './library-images.js';
+import { availableImage, createImageLookup, gameImages, IMAGE_TYPES, PLACEHOLDER_COVER, SCREENSHOT_KINDS } from './library-images.js';
 
 const PORT = Number(process.env.PORT || 3000);
 const CATALOG_FILE = process.env.CATALOG_FILE || '/data/runtime-games.json';
@@ -216,7 +216,7 @@ async function recordLaunch(gameId, sessionId) {
 }
 
 /** @returns {Promise<import("../shared/legacy-api.js").AdminGame>} */
-async function hydrateGame(game) {
+async function hydrateGame(game, imageLookup = availableImage) {
   const romFile = await fileDetails(ROM_ROOT, game.rom);
   const installed = Boolean(romFile);
   const romRelative = safeRelative(game.rom);
@@ -229,7 +229,7 @@ async function hydrateGame(game) {
   const experimental = engine === 'flycast-wasm' || Boolean(game.experimental);
   const runtimeReady = !experimental && engine === 'emulatorjs' && await emulatorRuntimeReady(game.core);
   const playable = installed && biosInstalled && runtimeReady;
-  const images = await gameImages(game);
+  const images = await gameImages(game, imageLookup);
   const status = experimental ? 'experimental' : !installed ? 'rom-missing' : !biosInstalled ? 'bios-missing' : !runtimeReady ? 'runtime-missing' : 'ready';
   return {
     id: game.id,
@@ -277,6 +277,10 @@ async function hydrateGame(game) {
 
 const { getGames, getPublicGames, getGame, getPublicGame, projectPublic } = createCatalogReader({
   readCatalog: loadCatalog, hydrate: hydrateGame,
+  hydrateBatch: postgres ? records => {
+    const imageLookup = createImageLookup();
+    return Promise.all(records.map(record => hydrateGame(record, imageLookup)));
+  } : undefined,
   placeholderCover: () => availableImage(PLACEHOLDER_COVER, 'cover')
 });
 

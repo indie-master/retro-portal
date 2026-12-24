@@ -9,7 +9,7 @@ test('screenshots are local, readable and backed by regular files', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'retro-library-images-'));
   t.after(() => fs.rm(root, { force: true, recursive: true }));
   process.env.PUBLIC_ROOT = root;
-  const { availableImage, gameImages } = await import('../backend/library-images.js');
+  const { availableImage, createImageLookup, gameImages } = await import('../backend/library-images.js');
   const screenshotDir = path.join(root, 'screenshots/library');
   await fs.mkdir(screenshotDir, { recursive: true, mode: 0o755 });
   await fs.chmod(path.join(root, 'screenshots'), 0o755);
@@ -35,8 +35,14 @@ test('screenshots are local, readable and backed by regular files', async t => {
   ]) {
     assert.equal(await availableImage(invalid, 'screenshot'), '');
   }
+  let checks = 0;
+  const first = createImageLookup((value, kind) => { checks++; return availableImage(value, kind); });
+  assert.deepEqual(await Promise.all(Array.from({length: 100}, () => first(local, 'screenshot'))), Array(100).fill(local));
+  assert.equal(checks, 1);
   await fs.chmod(screenshotDir, 0o700);
   assert.equal(await availableImage(local, 'screenshot'), '');
+  // Fresh projection must see the permission change, never reuse stale results.
+  assert.equal(await createImageLookup()(local, 'screenshot'), '');
 });
 
 test('each approved game resolves a screenshot and title screen for its platform', () => {

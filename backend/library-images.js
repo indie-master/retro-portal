@@ -32,12 +32,24 @@ export async function availableImage(value, kind) {
   }
 }
 
-export async function gameImages(game) {
+// One catalog projection only: reuse an identical in-flight filesystem check.
+// Never cache between HTTP requests; file replacement/removal remains visible.
+export function createImageLookup(check = availableImage) {
+  const pending = new Map();
+  return (value, kind) => {
+    if (typeof value !== 'string') return check(value, kind);
+    const key = kind + '\0' + value;
+    if (!pending.has(key)) pending.set(key, check(value, kind));
+    return pending.get(key);
+  };
+}
+
+export async function gameImages(game, check = availableImage) {
   const manual = Array.isArray(game.screenshots) ? game.screenshots.slice(0, 6) : [];
   const [cover, screenshots, managed] = await Promise.all([
-    availableImage(game.cover, 'cover'),
-    Promise.all(manual.map(value => availableImage(value, 'screenshot'))),
-    Promise.all(SCREENSHOT_KINDS.map(kind => availableImage(game.managedScreenshots?.[kind], 'screenshot')))
+    check(game.cover, 'cover'),
+    Promise.all(manual.map(value => check(value, 'screenshot'))),
+    Promise.all(SCREENSHOT_KINDS.map(kind => check(game.managedScreenshots?.[kind], 'screenshot')))
   ]);
   return {
     cover,

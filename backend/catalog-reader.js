@@ -1,12 +1,12 @@
 // The legacy read projection retains filesystem/runtime verification on every
 // requested record. A public flag alone is never evidence of playability.
-export function createCatalogReader({ readCatalog, hydrate, placeholderCover }) {
+export function createCatalogReader({ readCatalog, hydrate, placeholderCover, hydrateBatch = records => Promise.all(records.map(record => hydrate(record))) }) {
   async function select(ids, publicOnly) {
     const wanted = ids === undefined ? null : new Set(ids);
     const records = (await readCatalog(ids)).filter(record =>
       record.enabled !== false && (!wanted || wanted.has(record.id)) &&
       (!publicOnly || record.public !== false));
-    const games = await Promise.all(records.map(hydrate));
+    const games = await hydrateBatch(records);
     if (!publicOnly) return games;
     return publicProjection(games);
   }
@@ -18,7 +18,7 @@ export function createCatalogReader({ readCatalog, hydrate, placeholderCover }) 
     }));
   }
   return {
-    projectPublic: async records => publicProjection(await Promise.all(records.map(hydrate))),
+    projectPublic: async records => publicProjection(await hydrateBatch(records)),
     getGames: () => select(undefined, false),
     getPublicGames: ids => select(ids, true),
     async getGame(id) { return (await select([id], false))[0]; },
