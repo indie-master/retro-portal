@@ -8,14 +8,14 @@ const title = $('#gameTitle');
 const system = $('#gameSystem');
 const notice = $('#playerNotice');
 const frame = $('#gameFrame');
-const fullscreenButton = $('#fullscreenGame');
-const controlsButton = $('#controlsOpen');
+const fullscreenButton = document.querySelector<HTMLButtonElement>('#fullscreenGame');
+const controlsButton = document.querySelector<HTMLButtonElement>('#controlsOpen');
 const touchLike = matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
 let game: DemoGame | null = null;
 let runtimeStarted = false;
 
 document.body.classList.toggle('touch-device', touchLike);
-$('#reloadGame')?.addEventListener('click', () => location.reload());
+document.querySelector<HTMLElement>('#reloadGame')?.addEventListener('click', () => location.reload());
 
 function fullscreenElement() {
   return document.fullscreenElement || document.webkitFullscreenElement || null;

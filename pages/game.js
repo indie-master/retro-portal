@@ -26,13 +26,13 @@
 	var system = $("#gameSystem");
 	var notice = $("#playerNotice");
 	var frame = $("#gameFrame");
-	var fullscreenButton = $("#fullscreenGame");
-	var controlsButton = $("#controlsOpen");
+	var fullscreenButton = document.querySelector("#fullscreenGame");
+	var controlsButton = document.querySelector("#controlsOpen");
 	var touchLike = matchMedia("(pointer: coarse)").matches || navigator.maxTouchPoints > 0;
 	var game = null;
 	var runtimeStarted = false;
 	document.body.classList.toggle("touch-device", touchLike);
-	$("#reloadGame")?.addEventListener("click", () => location.reload());
+	document.querySelector("#reloadGame")?.addEventListener("click", () => location.reload());
 	function fullscreenElement() {
 		return document.fullscreenElement || document.webkitFullscreenElement || null;
 	}

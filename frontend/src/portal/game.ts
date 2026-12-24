@@ -7,13 +7,13 @@ const params = new URLSearchParams(location.search);
 const gameId = params.get('id');
 const title = requireElement<HTMLElement>('#gameTitle');
 const system = requireElement<HTMLElement>('#gameSystem');
-const notice = requireElement<HTMLElement>('#playerNotice');
+const notice = document.querySelector<HTMLElement>('#playerNotice');
 const frame = requireElement<HTMLElement>('#gameFrame');
-const fullscreenButton = requireElement<HTMLButtonElement>('#fullscreenGame');
-const fullscreenExit = requireElement<HTMLButtonElement>('#fullscreenExit');
-const controlsButton = requireElement<HTMLButtonElement>('#controlsOpen');
-const gamepadNotice = requireElement<HTMLElement>('#gamepadNotice');
-const controlsGamepadStatus = requireElement<HTMLElement>('#controlsGamepadStatus');
+const fullscreenButton = document.querySelector<HTMLButtonElement>('#fullscreenGame');
+const fullscreenExit = document.querySelector<HTMLButtonElement>('#fullscreenExit');
+const controlsButton = document.querySelector<HTMLButtonElement>('#controlsOpen');
+const gamepadNotice = document.querySelector<HTMLElement>('#gamepadNotice');
+const controlsGamepadStatus = document.querySelector<HTMLElement>('#controlsGamepadStatus');
 const gameInfo = requireElement<HTMLElement>('#gameInfo');
 const gameDescription = requireElement<HTMLElement>('#gameDescription');
 const gameHistory = requireElement<HTMLElement>('#gameHistory');
@@ -27,7 +27,7 @@ let runtimeStarted = false;
 let gamepadTimer: ReturnType<typeof setTimeout>;
 
 document.body.classList.toggle('touch-device', touchLike);
-requireElement<HTMLElement>('#reloadGame')?.addEventListener('click', () => location.reload());
+document.querySelector<HTMLElement>('#reloadGame')?.addEventListener('click', () => location.reload());
 
 function fullscreenElement() {
   return document.fullscreenElement || document.webkitFullscreenElement || null;

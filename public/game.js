@@ -26,13 +26,13 @@
 	var gameId = new URLSearchParams(location.search).get("id");
 	var title = requireElement("#gameTitle");
 	var system = requireElement("#gameSystem");
-	var notice = requireElement("#playerNotice");
+	var notice = document.querySelector("#playerNotice");
 	var frame = requireElement("#gameFrame");
-	var fullscreenButton = requireElement("#fullscreenGame");
-	var fullscreenExit = requireElement("#fullscreenExit");
-	var controlsButton = requireElement("#controlsOpen");
-	var gamepadNotice = requireElement("#gamepadNotice");
-	var controlsGamepadStatus = requireElement("#controlsGamepadStatus");
+	var fullscreenButton = document.querySelector("#fullscreenGame");
+	var fullscreenExit = document.querySelector("#fullscreenExit");
+	var controlsButton = document.querySelector("#controlsOpen");
+	var gamepadNotice = document.querySelector("#gamepadNotice");
+	var controlsGamepadStatus = document.querySelector("#controlsGamepadStatus");
 	var gameInfo = requireElement("#gameInfo");
 	var gameDescription = requireElement("#gameDescription");
 	var gameHistory = requireElement("#gameHistory");
@@ -45,7 +45,7 @@
 	var runtimeStarted = false;
 	var gamepadTimer;
 	document.body.classList.toggle("touch-device", touchLike);
-	requireElement("#reloadGame")?.addEventListener("click", () => location.reload());
+	document.querySelector("#reloadGame")?.addEventListener("click", () => location.reload());
 	function fullscreenElement() {
 		return document.fullscreenElement || document.webkitFullscreenElement || null;
 	}
