@@ -174,3 +174,20 @@ Same synthetic homebrew catalog sizes, repeated at four concurrent clients; p95 
 | 500 | 181.51–183.75 | 337.81–352.12 | 7.29–7.49 | 5.79–7.05 |
 
 60 seconds, 612 mixed requests without errors: catalog p95 152.72 ms, activity p95 145.80 ms; 18 resource samples: peak observed backend CPU 53.61%, memory 18.30% of 256 MiB; DB CPU 7.56%, memory 30.88% of 256 MiB. Point samples are not absolute peaks. The constrained full-catalog 500-entry burst exceeded the 300 ms target in both repeats, despite successful CI. Functional RP02-04 runtime verified, performance acceptance held. Correct avoidable duplicate image filesystem checks within a single PG catalog projection only (no TTL, no cross-request or JSON runtime cache); preserve all readiness/publication checks and recheck files in every new request. Local targeted 17/17 tests passed, including deduplication and file permission change visibility. Repeat same full CI/load profile required on the optimization candidate. RP02-05 NO-GO pending exact evidence and review; no change to approved requirements or production/main/release.
+
+
+### RP02-04 verified development gate (2026-12-24)
+
+Exact optimized executable candidate `f543fa937055632c1f1f19d07351d4be46fe0e20`, PR #42, merge checkout `4a6d0fed79db2b951863109d620ae73f6a05aaac`, identical tree `794357b9a15c5b1fcbefe3ff9d501bc7dfd3d22e`. [CI](https://github.com/indie-master/retro-portal/actions/runs/51567236597), [Security](https://github.com/indie-master/retro-portal/actions/runs/51567236599), [Runtime](https://github.com/indie-master/retro-portal/actions/runs/51567236613): **7/7 jobs PASS**. Reviewed [actual runtime log](https://github.com/indie-master/retro-portal/actions/runs/51567236613/job/159376815076): real Mega Drive and PS1 CHD/PBP guest execution on Chromium and WebKit in both JSON and isolated PostgreSQL runtimes; touch, fullscreen, audio, Wake Lock-denied WebKit, publication, Range, readiness and restart; source JSON SHA256 unchanged. Both standalone pilot jobs, validation, real PostgreSQL and security jobs passed. Transient 502 during explicit restart was followed by successful readiness; no load response failures. The source remains immutable, no fallback/dual write.
+
+Four concurrent clients, two repeats, p95 in ms; same synthetic catalog sizes and resource profile as previous checkpoint:
+
+| Entries | JSON catalog | PostgreSQL optimized catalog | JSON activity | PostgreSQL optimized activity |
+| ---: | ---: | ---: | ---: | ---: |
+| 30 | 29.79–30.36 | 26.07–30.66 | 3.50–3.59 | 5.43–8.28 |
+| 100 | 39.11–40.20 | 45.51–58.94 | 4.56–7.30 | 6.15–7.22 |
+| 500 | 153.89–173.24 | 170.05–214.44 | 8.16–8.26 | 6.12–7.57 |
+
+All 12 constrained PostgreSQL catalog p95 samples below 300 ms, including both 500-entry bursts. At 500 entries, previous 337.81–352.12 ms now 170.05–214.44 ms. Sustained 60 seconds: 752 checked requests, catalog p95 97.27 ms, activity p95 72.44 ms, 18 Docker resource samples. [Artifact 17760916080](https://github.com/indie-master/retro-portal/actions/runs/51567236613/artifacts/17760916080) produced; download reference obtained, but local extraction of the latest resource artifact could not complete after the executor disconnected. These latest numbers are from the directly reviewed job log; prior candidate resource artifact was independently inspected. Resource profile is CI-only, not production sizing.
+
+**RP02-04 development gate PASS; GO for RP02-05 development only.** This is not RP02-07 architecture acceptance, production cutover, release or physical-device acceptance. Known legacy boundary: static asset access is not authorization (RP06/RP12); historical activity is aggregated by UTC day per ADR-004/005, not precise intra-day reconstruction; coordinated database/filesystem migration backup/cutover/rollback belongs to RP02-06. No requirement, roadmap, acceptance or AGENTS.md change. Main and production untouched; PR remains draft/unmerged. This checkpoint is documentation-only, executable evidence belongs to the exact SHA above; repeat CI on this documentation commit is independently pending.
