@@ -22,6 +22,8 @@ const ids=Array.from({length:size},(_,i)=>'rp01-load-'+String(i+1).padStart(4,'0
 if(mode==='seed') {
   assert.ok(snapshot&&path.resolve(snapshot).startsWith(path.resolve(process.env.RUNNER_TEMP)+path.sep));
   await fs.mkdir('games/roms/'+directory,{recursive:true,mode:0o755});
+  // The CI wrapper has umask 077; Nginx runs under another UID.
+  await fs.chmod('games/roms/'+directory,0o755);
   const games=[];
   for(let i=0;i<size;i++){
     const suffix=String(i+1).padStart(4,'0'),rom=directory+'/fixture-'+suffix+'.bin';

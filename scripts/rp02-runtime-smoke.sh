@@ -19,7 +19,9 @@ git archive HEAD | tar -x -C "$work"
 # Archive extraction uses the restrictive umask; restore read permissions for
 # the separate Nginx UID without widening secret/token files.
 chmod -R a+rX "$work"
-cp -a emulatorjs "$work/emulatorjs"
+cp -a emulatorjs/. "$work/emulatorjs/"
+test -r "$work/emulatorjs/data/loader.js"
+test -r "$work/emulatorjs/data/version.json"
 cd "$work"
 cat > .env <<EOF
 PORT=18091
@@ -36,7 +38,7 @@ compose=(docker compose -p "$project" -f docker-compose.yml -f docker-compose.rp
 cleanup(){
   local status=$?
   trap - EXIT
-  if ((status)); then "${compose[@]}" logs --tail=80 backend postgres >&2 || true; fi
+  if ((status)); then "${compose[@]}" logs --tail=80 backend postgres web >&2 || true; fi
   docker rm -f "$webkit_container" >/dev/null 2>&1 || true
   "${compose[@]}" down -v --remove-orphans >/dev/null 2>&1 || status=1
   cd "$source_root"
@@ -79,6 +81,8 @@ wait_ready(){
     if curl -fsS "$RETRO_PORTAL_URL/readyz" | jq -e '.ok' >/dev/null; then return 0; fi
     sleep 1
   done
+  curl -sS "$RETRO_PORTAL_URL/readyz" >&2 || true
+  curl -sSI "$RETRO_PORTAL_URL/emulatorjs/data/loader.js" >&2 || true
   return 1
 }
 import_database "$RP02_RUNTIME_DB" "$work"
