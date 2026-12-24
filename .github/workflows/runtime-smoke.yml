@@ -130,6 +130,13 @@ jobs:
             --workdir /work "$WEBKIT_IMAGE" node tests/mobile-psx-browser-smoke.cjs webkit
           # Record the current isolated fixture baseline before updater mutation.
           export RP01_BASELINE_DIR="$RUNNER_TEMP/rp01-baseline"
+          # Isolated static Pages build; never publish from a PR.
+          bash scripts/build-static-demo.sh
+          python3 -m http.server 18092 --bind 127.0.0.1 --directory _site > "$RUNNER_TEMP/rp02-static-demo.log" 2>&1 &
+          DEMO_SERVER_PID=$!
+          for i in $(seq 1 20); do curl -fsS http://127.0.0.1:18092/ >/dev/null && break; sleep 1; done
+          check rp02-frontend node tests/rp02-frontend-browser.cjs
+          kill "$DEMO_SERVER_PID"
           check rp01-baseline node tests/rp01-baseline.cjs
           export RP01_DISPOSABLE_FIXTURE=1
           check rp01-load node tests/rp01-catalog-load.cjs
@@ -175,6 +182,15 @@ jobs:
         env:
           RP02_DISPOSABLE_RUNTIME: '1'
         run: bash scripts/rp02-runtime-smoke.sh
+
+      - name: Upload RP02 frontend visual evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rp02-frontend
+          path: ${{ runner.temp }}/rp02-frontend/
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Upload RP02 PostgreSQL runtime evidence
         if: always()
