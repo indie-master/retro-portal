@@ -201,6 +201,7 @@
 			if (activityList) activityList.innerHTML = "<div class=\"activity-empty\"><strong>Активность временно недоступна.</strong><span>Игры по-прежнему можно запускать из библиотеки.</span></div>";
 		}
 	}
+	window.loadActivity = loadActivity;
 	search?.addEventListener("input", () => {
 		query = search.value.trim();
 		render();

@@ -5,6 +5,7 @@ export type ControlMap = Record<number, ControlBinding>;
 export type ControlsProfile = { labels: Record<number,string>; defaults: Record<number,string>; preview: string[][] };
 declare global {
   interface Window {
+    loadActivity?: () => Promise<void>;
     RetroPresence?: { sessionId?: string | null; playing(gameId: string): void; idle(): void };
     RetroControls?: { getEJSControls(game: ControlGame): Record<number, ControlMap>; open(game: ControlGame): void; close(): void; reset(): void; preview(game: ControlGame): {action:string;key:string}[]; summary(game: ControlGame): string; profileFor(system: string): ControlsProfile };
     EJS_player?: string; EJS_core?: string; EJS_controlScheme?: string;

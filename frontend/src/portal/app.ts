@@ -49,4 +49,6 @@ function updatePlayingBadges(){
   }
 }
 async function loadActivity(){try{const response=await fetch('/api/activity',{cache:'no-store'});if(!response.ok)throw new Error(`HTTP ${response.status}`);const data=await jsonResponse<Activity>(response);if(onlineStat)onlineStat.textContent=String(data.online||0);presenceByGame=data.byGame||presenceByGame;renderActivity(data);updatePlayingBadges()}catch(error){console.warn('Activity unavailable',error);if(activityList)activityList.innerHTML='<div class="activity-empty"><strong>Активность временно недоступна.</strong><span>Игры по-прежнему можно запускать из библиотеки.</span></div>'}}
+// Legacy classic-script integration contract used by activity refresh checks.
+window.loadActivity=loadActivity;
 search?.addEventListener('input',()=>{query=search.value.trim();render()});window.addEventListener('arcade:presence',event=>{presenceByGame=event.detail?.byGame||{};if(onlineStat)onlineStat.textContent=String(event.detail?.online||0);updatePlayingBadges();if(lastActivity){lastActivity={...lastActivity,online:event.detail?.online||0,byGame:presenceByGame};renderActivity(lastActivity)}});document.addEventListener('visibilitychange',()=>{if(!document.hidden)loadActivity()});loadLibrary();loadActivity();setInterval(()=>{if(!document.hidden)loadActivity()},30000);
