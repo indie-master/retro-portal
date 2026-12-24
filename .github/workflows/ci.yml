@@ -38,9 +38,10 @@ jobs:
       - name: RP02-01 API and persistence contracts
         run: |
           npm ci --prefix backend --ignore-scripts --no-audit --no-fund
-          node --test tests/rp02-foundation.test.mjs tests/rp02-http.test.mjs tests/rp02-catalog-read.test.mjs backend/db/test/inventory.test.js
+          node --test tests/rp02-foundation.test.mjs tests/rp02-http.test.mjs tests/rp02-catalog-read.test.mjs tests/rp02-file-operations.test.mjs backend/db/test/inventory.test.js
           npm exec --yes --package typescript@5.9.3 -- tsc --strict --noEmit --target ES2022 shared/legacy-api.ts
           python3 -m json.tool docs/api/legacy-openapi.json >/dev/null
+          python3 -m json.tool docs/api/catalog-v1-openapi.json >/dev/null
       - name: JSON and catalog
         run: |
           python3 -m json.tool catalog/games.json >/dev/null

@@ -8,7 +8,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
 import { emulatorRuntimeReady, standaloneRuntimeReady } from './emulator-runtime.js';
-import { availableImage, gameImages, IMAGE_TYPES, PLACEHOLDER_COVER, SCREENSHOT_KINDS } from './library-images.js';
+import { availableImage, createImageLookup, gameImages, IMAGE_TYPES, PLACEHOLDER_COVER, SCREENSHOT_KINDS } from './library-images.js';
 
 const PORT = Number(process.env.PORT || 3000);
 const CATALOG_FILE = process.env.CATALOG_FILE || '/data/runtime-games.json';
@@ -29,8 +29,27 @@ const MAX_JSON_BYTES = 128 * 1024;
 const MAX_TEXT = 8000;
 const clients = new Map();
 const adminGuard = createAdminGuard({ token: ADMIN_TOKEN, trustedProxyHost: process.env.TRUSTED_PROXY_HOST });
-const catalogRepository = createCatalogRepository(CATALOG_FILE);
-const statsRepository = createStatsRepository(STATS_FILE);
+// PostgreSQL is an explicit isolated staging mode. No implicit fallback and
+// no dual-write to JSON. Production cutover is RP02-06, not this switch.
+const catalogBackend = process.env.RP02_CATALOG_BACKEND ?? 'json';
+if (!['json','postgres'].includes(catalogBackend)) throw new Error('invalid-catalog-backend');
+let postgres = null, postgresReader = null;
+if (catalogBackend === 'postgres') {
+  if (process.env.RP_DB_INTERNAL_STAGING !== '1' || process.env.RP_DB_HOST !== 'postgres' || !/^rp02_import_[a-z0-9_]+$/.test(process.env.RP_DB_NAME??'')) throw new Error('postgres-runtime-isolated-staging-only');
+  const { createPool } = await import('./db/connection.js');
+  const { createPostgresCatalogRepository } = await import('./db/catalog-repository.js');
+  const { createImportedCatalogReader } = await import('./db/imported-catalog-reader.js');
+  const pool = createPool();
+  postgres = createPostgresCatalogRepository(pool,{rom:ROM_ROOT,bios:BIOS_ROOT,cover:COVER_ROOT,screenshot:SCREENSHOT_ROOT});
+  postgresReader = createImportedCatalogReader(pool);
+  const lease = await postgres.acquireRuntimeLease();
+  // Losing the exclusive DB session invalidates ownership of the staging files.
+  lease.on('error', () => { console.error('[postgres] runtime lease lost'); process.exit(1); });
+  pool.on('error', () => { console.error('[postgres] idle connection lost'); });
+  await postgres.initialize({cleanup:true});
+}
+const catalogRepository = postgres ?? createCatalogRepository(CATALOG_FILE);
+const statsRepository = postgres ? null : createStatsRepository(STATS_FILE);
 const removeLibraryEntry = createLibraryDelete({ repository: catalogRepository, romRoot: ROM_ROOT, coverRoot: COVER_ROOT });
 const playRate = new Map();
 
@@ -169,7 +188,7 @@ async function fileExists(root, value) {
   return Boolean(await fileDetails(root, value));
 }
 
-async function loadCatalog() { return (await catalogRepository.read()).games; }
+async function loadCatalog(ids) { return postgres ? postgres.readRecords(ids) : (await catalogRepository.read()).games; }
 
 async function loadPresets() {
   try {
@@ -179,21 +198,25 @@ async function loadPresets() {
 }
 
 const mutateCatalog = catalogRepository.mutate;
-const loadStats = statsRepository.read;
-const mutateStats = statsRepository.mutate;
+const loadStats = statsRepository?.read;
+const mutateStats = statsRepository?.mutate;
 
 async function recordLaunch(gameId, sessionId) {
   const sid = cleanText(sessionId, 100) || 'anonymous';
   const key = `${sid}:${gameId}`;
   const last = playRate.get(key) || 0;
   if (Date.now() - last < 10 * 60_000) return false;
-  playRate.set(key, Date.now());
-  await mutateStats((data) => { data.launches.push({ gameId, ts: Date.now() }); });
+  const now = Date.now();
+  playRate.set(key, now);
+  try {
+    if (postgres) await postgres.recordLaunch(gameId);
+    else await mutateStats((data) => { data.launches.push({ gameId, ts: now }); });
+  } catch (error) { if(playRate.get(key)===now) playRate.delete(key); throw error; }
   return true;
 }
 
 /** @returns {Promise<import("../shared/legacy-api.js").AdminGame>} */
-async function hydrateGame(game) {
+async function hydrateGame(game, imageLookup = availableImage) {
   const romFile = await fileDetails(ROM_ROOT, game.rom);
   const installed = Boolean(romFile);
   const romRelative = safeRelative(game.rom);
@@ -206,7 +229,7 @@ async function hydrateGame(game) {
   const experimental = engine === 'flycast-wasm' || Boolean(game.experimental);
   const runtimeReady = !experimental && engine === 'emulatorjs' && await emulatorRuntimeReady(game.core);
   const playable = installed && biosInstalled && runtimeReady;
-  const images = await gameImages(game);
+  const images = await gameImages(game, imageLookup);
   const status = experimental ? 'experimental' : !installed ? 'rom-missing' : !biosInstalled ? 'bios-missing' : !runtimeReady ? 'runtime-missing' : 'ready';
   return {
     id: game.id,
@@ -252,8 +275,12 @@ async function hydrateGame(game) {
   };
 }
 
-const { getGames, getPublicGames, getGame, getPublicGame } = createCatalogReader({
+const { getGames, getPublicGames, getGame, getPublicGame, projectPublic } = createCatalogReader({
   readCatalog: loadCatalog, hydrate: hydrateGame,
+  hydrateBatch: postgres ? records => {
+    const imageLookup = createImageLookup();
+    return Promise.all(records.map(record => hydrateGame(record, imageLookup)));
+  } : undefined,
   placeholderCover: () => availableImage(PLACEHOLDER_COVER, 'cover')
 });
 
@@ -268,22 +295,31 @@ function uniqueId(games, base) {
   const candidate = slugify(base);
   if (!ids.has(candidate)) return candidate;
   let i = 2;
-  while (ids.has(`${candidate}-${i}`)) i += 1;
-  return `${candidate}-${i}`;
+  const variant = n => postgres ? `${candidate.slice(0,79-String(n).length)}-${n}` : `${candidate}-${n}`;
+  while (ids.has(variant(i))) i += 1;
+  return variant(i);
 }
 
-async function registerRom(systemKey, relativeRom, originalName, sha256 = '') {
+async function registerRom(systemKey, relativeRom, originalName, sha256 = '', publication = null) {
   const system = SYSTEMS[systemKey];
   if (!system) throw new Error(`Unsupported system: ${systemKey}`);
   const presets = await loadPresets();
-  return mutateCatalog(async (data) => {
+  return mutateCatalog(async (data, files) => {
     const games = data.games;
+    if (publication) await files.publish('rom',publication.source,relativeRom,{expected:publication.expected});
     const preset = presets.find((item) => presetMatches(item, originalName, system.label));
     let existing = games.find((item) => item.rom === relativeRom);
-    if (!existing && preset?.id) existing = games.find((item) => item.id === preset.id);
+    if (!postgres && !existing && preset?.id) existing = games.find((item) => item.id === preset.id);
     const title = preset?.title || prettyTitle(originalName);
-    const id = existing?.id || preset?.id || uniqueId(games, `${title}-${systemKey}`);
-    const gameId = existing?.gameId || preset?.gameId || Number.parseInt((sha256 || crypto.createHash('sha256').update(relativeRom).digest('hex')).slice(0, 8), 16);
+    const id = existing?.id || (preset?.id && (!postgres || !games.some(g=>g.id===preset.id)) ? preset.id : uniqueId(games, `${title}-${systemKey}`));
+    let gameId = existing?.gameId || preset?.gameId || Number.parseInt((sha256 || crypto.createHash('sha256').update(relativeRom).digest('hex')).slice(0, 8), 16);
+    if (postgres && !existing) {
+      const used=new Set(games.map(g=>g.gameId));
+      let salt=0;
+      while (!gameId || used.has(gameId)) {
+        gameId=Number.parseInt(crypto.createHash('sha256').update(relativeRom+':'+salt++).digest('hex').slice(0,8),16);
+      }
+    }
     const base = preset ? { ...preset } : {
       id, gameId, title, system: system.label, engine: system.engine, core: system.core, controlScheme: system.controlScheme,
       rom: relativeRom, bios: [...system.bios], cover: '', screenshots: [], year: '', players: '1 игрок', description: '', history: '', license: 'user-supplied', tags: [], sort: 5000
@@ -387,14 +423,16 @@ async function uploadRom(req) {
   if (!system.extensions.includes(ext)) throw Object.assign(new Error(`unsupported-extension-for-${systemKey}`), { status: 415 });
   if (ext === '.zip' && !ALLOW_ZIP_ROMS) throw Object.assign(new Error('zip-roms-disabled'), { status: 415 });
   if (['.cue', '.gdi'].includes(ext)) throw Object.assign(new Error('multi-file-format-use-sftp-scan'), { status: 422 });
-  const tempDestination = path.join(ROM_ROOT, system.dir, `.incoming-${crypto.randomUUID()}${ext}`);
+  const staged = postgres ? await postgres.files.allocate('rom', system.dir+'/upload') : null;
+  const tempDestination = staged?.file ?? path.join(ROM_ROOT, system.dir, `.incoming-${crypto.randomUUID()}${ext}`);
   const upload = await writeRequestBodyToFile(req, tempDestination, ext, detectMegaDrive);
   const storedName = `${slugify(prettyTitle(originalName))}-${upload.sha256.slice(0, 12)}${ext}`;
   const destination = path.join(ROM_ROOT, system.dir, storedName);
-  await fs.rename(tempDestination, destination);
-  await fs.chmod(destination, 0o644);
   const relativeRom = `${system.dir}/${storedName}`;
-  const registered = await registerRom(systemKey, relativeRom, originalName, upload.sha256);
+  if (postgres) await fs.chmod(tempDestination,0o644);
+  else { await fs.rename(tempDestination,destination); await fs.chmod(destination,0o644); }
+  const registered = await registerRom(systemKey,relativeRom,originalName,upload.sha256,
+    staged ? {source:staged.source,expected:{bytes:upload.bytes,sha256:upload.sha256}} : null);
   return { upload, originalName, storedName, game: await hydrateGame(registered) };
 }
 
@@ -407,7 +445,8 @@ async function uploadBios(req) {
   const system = SYSTEMS[systemKey];
   const ext = path.extname(fileName).toLowerCase();
   if (ext !== '.bin') throw Object.assign(new Error('bios-must-be-bin'), { status: 415 });
-  const tempPath = path.join(BIOS_ROOT, system.dir, `.incoming-${crypto.randomUUID()}.bin`);
+  const staged = postgres ? await postgres.files.allocate('bios',system.dir+'/upload') : null;
+  const tempPath = staged?.file ?? path.join(BIOS_ROOT, system.dir, `.incoming-${crypto.randomUUID()}.bin`);
   const upload = await writeRequestBodyToFile(req, tempPath, ext);
   let canonical = override || fileName;
   let recognized = Boolean(override);
@@ -420,9 +459,15 @@ async function uploadBios(req) {
   }
   if (!recognized) { await fs.unlink(tempPath).catch(() => {}); throw Object.assign(new Error('bios-not-recognized'), { status: 422 }); }
   const destination = path.join(BIOS_ROOT, system.dir, canonical);
-  await fs.mkdir(path.dirname(destination), { recursive: true });
-  await fs.rename(tempPath, destination);
-  await fs.chmod(destination, 0o644);
+  if (postgres) {
+    await fs.chmod(tempPath,0o644);
+    await mutateCatalog(async (_,files)=>files.publish('bios',staged.source,`${system.dir}/${canonical}`,
+      {replace:true,expected:{bytes:upload.bytes,sha256:upload.sha256}}));
+  } else {
+    await fs.mkdir(path.dirname(destination), { recursive: true });
+    await fs.rename(tempPath, destination);
+    await fs.chmod(destination, 0o644);
+  }
   return { upload, system: system.label, storedAs: `${system.dir}/${canonical}`, recognized: true };
 }
 
@@ -473,7 +518,7 @@ async function uploadLibraryImage(req, gameId, screenshotKind = null) {
   const file = `${name}-${digest.slice(0, 16)}${ext}`;
   const image = `/${category}/library/${file}`;
 
-  const changed = await mutateCatalog(async (data) => {
+  const changed = await mutateCatalog(async (data, files) => {
     const game = data.games.find(item => item.id === gameId);
     if (!game) throw Object.assign(new Error('game-not-found'), { status: 404 });
     if (screenshotKind && (await gameImages(game)).screenshotStatus[screenshotKind]) return false;
@@ -481,14 +526,22 @@ async function uploadLibraryImage(req, gameId, screenshotKind = null) {
         (req.headers['x-retro-if-missing'] === '1' || !game.managedCover) &&
         await availableImage(game.cover, 'cover')) return false;
 
-    const temporary = path.join(folder, `.image-${crypto.randomUUID()}.tmp`);
-    await fs.mkdir(folder, { recursive: true });
-    try {
-      await fs.writeFile(temporary, bytes, { mode: 0o644, flag: 'wx' });
-      await fs.chmod(temporary, 0o644);
-      await fs.rename(temporary, path.join(folder, file));
-    } finally {
-      await fs.rm(temporary, { force: true });
+    if (files) {
+      const root=screenshotKind?'screenshot':'cover';
+      const staged=await postgres.files.allocate(root,file);
+      await fs.writeFile(staged.file,bytes,{mode:0o644,flag:'wx'});
+      await fs.chmod(staged.file,0o644);
+      await files.publish(root,staged.source,file,{expected:{bytes:bytes.length,sha256:digest}});
+    } else {
+      const temporary = path.join(folder, `.image-${crypto.randomUUID()}.tmp`);
+      await fs.mkdir(folder, { recursive: true });
+      try {
+        await fs.writeFile(temporary, bytes, { mode: 0o644, flag: 'wx' });
+        await fs.chmod(temporary, 0o644);
+        await fs.rename(temporary, path.join(folder, file));
+      } finally {
+        await fs.rm(temporary, { force: true });
+      }
     }
     if (screenshotKind) game.managedScreenshots = { ...game.managedScreenshots, [screenshotKind]: image };
     else {
@@ -512,8 +565,9 @@ async function downloadCover(rawUrl, gameId) {
   const bytes = Buffer.from(await response.arrayBuffer());
   if (bytes.length > MAX_COVER_BYTES || !validImageSignature(bytes, contentType)) throw new Error('cover-invalid');
   const ext = contentType.includes('png') ? '.png' : contentType.includes('webp') ? '.webp' : '.jpg';
-  await fs.mkdir(COVER_ROOT, { recursive: true });
   const file = `${slugify(gameId)}-${crypto.createHash('sha256').update(bytes).digest('hex').slice(0, 10)}${ext}`;
+  if (postgres) return {file,bytes,image:`/covers/library/${file}`};
+  await fs.mkdir(COVER_ROOT, { recursive: true });
   await fs.writeFile(path.join(COVER_ROOT, file), bytes, { mode: 0o644 });
   return `/covers/library/${file}`;
 }
@@ -546,6 +600,7 @@ async function fetchWikipediaHistory(title) {
 async function buildMetadataProposal(gameId) {
   const hydrated = await getGame(gameId);
   if (!hydrated) throw Object.assign(new Error('game-not-found'), { status: 404 });
+  let downloaded = null;
   let proposal = { title: hydrated.title, year: hydrated.year, players: hydrated.players, description: hydrated.description, history: hydrated.history, cover: hydrated.cover, sources: [], proposedAt: new Date().toISOString() };
   if (THEGAMESDB_API_KEY) {
     const params = new URLSearchParams({ apikey: THEGAMESDB_API_KEY, name: hydrated.title, fields: 'players,genres,overview,platform,coop,alternates', include: 'boxart' });
@@ -561,7 +616,10 @@ async function buildMetadataProposal(gameId) {
         proposal.description = cleanText(selected.overview || proposal.description, 2500);
         proposal.players = selected.players ? `${selected.players} игрок${Number(selected.players) === 1 ? '' : 'а'}` : proposal.players;
         const coverUrl = findBoxartUrl(payload, selected.id);
-        if (coverUrl) try { proposal.cover = await downloadCover(coverUrl, gameId); } catch (e) { console.warn('cover download failed', e.message); }
+        if (coverUrl) try {
+          const cover=await downloadCover(coverUrl,gameId);
+          if(postgres) { downloaded=cover;proposal.cover=cover.image; } else proposal.cover=cover;
+        } catch (e) { console.warn('cover download failed', e.message); }
         proposal.sources.push('TheGamesDB');
       }
     }
@@ -570,9 +628,15 @@ async function buildMetadataProposal(gameId) {
   if (history) { proposal.history = history; proposal.sources.push('Wikipedia'); }
   if (!proposal.sources.length) throw Object.assign(new Error('metadata-not-found'), { status: 404 });
   proposal.sources = [...new Set(proposal.sources)];
-  await mutateCatalog(async (data) => {
+  await mutateCatalog(async (data,files) => {
     const game = data.games.find((item) => item.id === gameId);
     if (!game) throw Object.assign(new Error('game-not-found'), { status: 404 });
+    if(downloaded) {
+      const staged=await postgres.files.allocate('cover',downloaded.file);
+      await fs.writeFile(staged.file,downloaded.bytes,{mode:0o644,flag:'wx'});
+      await fs.chmod(staged.file,0o644);
+      await files.publish('cover',staged.source,downloaded.file);
+    }
     game.pendingMetadata = proposal;
   });
   return proposal;
@@ -661,12 +725,32 @@ function broadcastPresence() {
 
 /** @returns {Promise<import("../shared/legacy-api.js").Activity>} */
 async function activityPayload() {
+  const cutoff=Date.now()-7*24*3600_000;
   return readActivity({
     presence: aggregatePresence(),
-    launches: (await loadStats()).launches,
-    cutoff: Date.now() - 7 * 24 * 3600_000,
-    getPublicGames
+    launches: postgres ? [] : (await loadStats()).launches,
+    rankedPopular: postgres ? await postgres.popular(cutoff) : undefined,
+    cutoff,getPublicGames
   });
+}
+
+async function catalogPage(url) {
+  const raw=url.searchParams.get('limit')??'30', after=url.searchParams.get('after');
+  if (!/^[0-9]{1,3}$/.test(raw) || Number(raw)<1 || Number(raw)>100 ||
+      (after!==null&&!/^[a-z0-9][a-z0-9-]{1,79}$/.test(after)) ||
+      url.searchParams.getAll('limit').length>1 || url.searchParams.getAll('after').length>1) {
+    throw Object.assign(new Error('invalid-page'),{status:400});
+  }
+  const limit=Number(raw);
+  let page;
+  if(postgres) page=await postgresReader.page({after,limit,publicOnly:true});
+  else {
+    const records=(await loadCatalog()).filter(g=>typeof g.id==='string'&&/^[a-z0-9][a-z0-9-]{1,79}$/.test(g.id)&&
+      g.enabled!==false&&g.public!==false&&!g.experimental&&(g.engine??'emulatorjs')==='emulatorjs'&&(!after||g.id>after))
+      .sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0).slice(0,limit+1);
+    page={records:records.slice(0,limit),next:records.length>limit?records[limit-1].id:null};
+  }
+  return {games:await projectPublic(page.records),next:page.next};
 }
 
 const server = http.createServer(async (req, res) => {
@@ -675,8 +759,12 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/healthz') { res.writeHead(204, { 'cache-control': 'no-store' }); return res.end(); }
     if (url.pathname === '/readyz' && req.method === 'GET') {
       const runtimeReady = await standaloneRuntimeReady();
-      return json(res, runtimeReady ? 200 : 503, { ok: runtimeReady, runtimeReady });
+      const databaseReady=postgres ? await postgres.assertReady().then(()=>true,()=>false) : true;
+      const ok=runtimeReady&&databaseReady;
+      return json(res,ok?200:503,{ok,runtimeReady});
     }
+    if(postgres&&url.pathname.startsWith('/api/')) await postgres.assertReady();
+    if(url.pathname==='/api/v1/catalog/games'&&req.method==='GET') return json(res,200,await catalogPage(url));
     if (url.pathname === '/api/status' && req.method === 'GET') return json(res, 200, { ok: true, ...aggregatePresence(), real: true, ts: Date.now() });
     if (url.pathname === '/api/activity' && req.method === 'GET') return json(res, 200, await activityPayload());
     if (url.pathname === '/api/games' && req.method === 'GET') return json(res, 200, { games: await getPublicGames() });
@@ -704,7 +792,7 @@ const server = http.createServer(async (req, res) => {
         } catch (error) {
           if (error.status === 404) return json(res, 404, { error: 'game-not-found' });
           console.error('[library-delete]', error?.stack || error);
-          return json(res, 500, { error: 'library-delete-failed' });
+          return json(res, error.status===503?503:500, { error: 'library-delete-failed' });
         }
       }
       if (url.pathname === '/api/admin/status' && req.method === 'GET') {
@@ -769,12 +857,13 @@ const server = http.createServer(async (req, res) => {
   } catch (error) {
     console.error(error?.stack || error);
     if (error?.code === 'UPLOAD_TOO_LARGE') return json(res, 413, { error: 'upload-too-large', maxUploadBytes: MAX_UPLOAD_BYTES });
-    return json(res, Number(error?.status) || 500, { error: error?.message || 'internal-error', needsSystem: Boolean(error?.needsSystem) });
+    const status=Number(error?.status)||500;
+    return json(res,status,{error:postgres&&status>=500?'catalog-unavailable':error?.message||'internal-error',needsSystem:Boolean(error?.needsSystem)});
   }
 });
 
 const wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 });
-server.on('upgrade', (req, socket, head) => {
+server.on('upgrade', async (req, socket, head) => {
   const url = new URL(req.url || '/', 'http://localhost');
   if (url.pathname !== '/ws/presence') return socket.destroy();
   const origin = String(req.headers.origin || '');
@@ -782,7 +871,8 @@ server.on('upgrade', (req, socket, head) => {
   if (origin) {
     try { if (new URL(origin).host !== host) return socket.destroy(); } catch { return socket.destroy(); }
   }
-  wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
+  if(postgres) { try { await postgres.assertReady(); } catch { return socket.destroy(); } }
+  if(!socket.destroyed) wss.handleUpgrade(req,socket,head,(ws)=>wss.emit('connection',ws,req));
 });
 
 wss.on('connection', (ws) => {

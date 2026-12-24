@@ -1,0 +1,16 @@
+# CI-only overlay. Never use for production cutover.
+services:
+  backend:
+    environment:
+      RP02_CATALOG_BACKEND: postgres
+      RP_DB_HOST: postgres
+      RP_DB_NAME: "${RP02_RUNTIME_DB:?Set isolated runtime database}"
+      RP_DB_USER: rp02_admin
+      RP_DB_PASSWORD: "${RP02_DB_PASSWORD:?Set an isolated staging password}"
+      RP_DB_INTERNAL_STAGING: "1"
+    networks: [default, database]
+    mem_limit: 256m
+    cpus: 1.0
+  postgres:
+    mem_limit: 256m
+    cpus: 1.0

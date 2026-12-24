@@ -17,10 +17,10 @@ const migrations = fileURLToPath(new URL('../migrations/', import.meta.url));
 
 test('fresh concurrent migrations serialize, repeat is a no-op', async () => {
   const [a,b] = await Promise.all([migrate(pool), migrate(pool)]);
-  assert.deepEqual([a.applied.length,b.applied.length].sort(), [0,3]);
-  assert.deepEqual(await migrate(pool), { applied: [], total: 3 });
+  assert.deepEqual([a.applied.length,b.applied.length].sort(), [0,4]);
+  assert.deepEqual(await migrate(pool), { applied: [], total: 4 });
   const result = await pool.query('SELECT version FROM public.retro_schema_migrations ORDER BY version');
-  assert.deepEqual(result.rows.map(row => row.version), [1,2,3]);
+  assert.deepEqual(result.rows.map(row => row.version), [1,2,3,4]);
 });
 
 test('checksum drift and partially applied migration fail closed', async t => {
@@ -30,10 +30,10 @@ test('checksum drift and partially applied migration fail closed', async t => {
   await appendFile(join(dir,'0001_catalog.sql'),'\n-- changed\n');
   await assert.rejects(migrate(pool,dir), /ledger mismatch/);
   await cp(join(migrations,'0001_catalog.sql'), join(dir,'0001_catalog.sql'));
-  await writeFile(join(dir,'0004_failure.sql'), 'CREATE TABLE retro.must_rollback(id integer);\nSELECT missing_function();\n');
+  await writeFile(join(dir,'0005_failure.sql'), 'CREATE TABLE retro.must_rollback(id integer);\nSELECT missing_function();\n');
   await assert.rejects(migrate(pool,dir), {code:'42883'});
   assert.equal((await pool.query("SELECT to_regclass('retro.must_rollback') AS relation")).rows[0].relation,null);
-  assert.equal((await pool.query('SELECT count(*)::int AS n FROM public.retro_schema_migrations')).rows[0].n,3);
+  assert.equal((await pool.query('SELECT count(*)::int AS n FROM public.retro_schema_migrations')).rows[0].n,4);
 });
 
 test('relational fixtures retain distinct variant identity, legacy save key, metadata and assets', async () => {

@@ -41,10 +41,10 @@ printf '%s\n' 'PASS: non-root internal network, concurrent migrations, checksum 
 
 
 # Import only into newly created separate databases; CI checkout is read-only.
-for name in runtime template preset nonempty restored reader; do
+for name in runtime template preset nonempty restored reader write http; do
   "${compose[@]}" exec -T postgres sh -ec 'export PGPASSWORD="$POSTGRES_PASSWORD"; createdb -h 127.0.0.1 -U "$POSTGRES_USER" "$1"' sh "rp02_import_$name"
 done
-"${compose[@]}" run --rm -T -v "$PWD:/bundled:ro" migrate node --test db/test/inventory.test.js db/test/import.test.js db/test/catalog-reader.test.js
+"${compose[@]}" run --rm -T -v "$PWD:/bundled:ro" migrate node --test db/test/inventory.test.js db/test/import.test.js db/test/catalog-reader.test.js db/test/runtime-repository.test.js db/test/runtime-http.test.js
 "${compose[@]}" run --rm -T -e RP_DB_NAME=rp02_import_template migrate node db/test/snapshot.js > "$work/import-source.json"
 "${compose[@]}" exec -T postgres sh -ec 'export PGPASSWORD="$POSTGRES_PASSWORD"; pg_dump -Fc -h 127.0.0.1 -U "$POSTGRES_USER" rp02_import_template' > "$work/import.dump"
 test -s "$work/import.dump"
@@ -58,3 +58,15 @@ ENDPY
 "${compose[@]}" run --rm -T -e RP_DB_NAME=rp02_import_restored migrate node db/test/snapshot.js > "$work/import-restored.json"
 cmp "$work/import-source.json" "$work/import-restored.json"
 echo 'PASS: actual bundled imports, interrupted transaction recovery, deterministic repeat, verified imported DB restore.'
+
+# Verify an actual post-write runtime database, including order, activation and
+# drained file intents, through an independent logical restore.
+"${compose[@]}" run --rm -T -e RP_DB_NAME=rp02_import_write migrate node db/test/snapshot.js > "$work/write-source.json"
+"${compose[@]}" exec -T postgres sh -ec 'export PGPASSWORD="$POSTGRES_PASSWORD"; pg_dump -Fc -h 127.0.0.1 -U "$POSTGRES_USER" rp02_import_write' > "$work/write.dump"
+test -s "$work/write.dump"
+(cd "$work"; sha256sum write.dump > write.dump.sha256; sha256sum -c write.dump.sha256)
+"${compose[@]}" exec -T postgres sh -ec 'export PGPASSWORD="$POSTGRES_PASSWORD"; createdb -h 127.0.0.1 -U "$POSTGRES_USER" rp02_write_restore'
+"${compose[@]}" exec -T postgres sh -ec 'export PGPASSWORD="$POSTGRES_PASSWORD"; pg_restore --exit-on-error --single-transaction -h 127.0.0.1 -U "$POSTGRES_USER" -d rp02_write_restore' < "$work/write.dump"
+"${compose[@]}" run --rm -T -e RP_DB_NAME=rp02_write_restore migrate node db/test/snapshot.js > "$work/write-restored.json"
+cmp "$work/write-source.json" "$work/write-restored.json"
+echo 'PASS: actual post-write logical database restore'
