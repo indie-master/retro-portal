@@ -56,3 +56,7 @@ __pycache__/
 
 # Operator-approved sources for automated screenshot recovery
 /catalog/image-sources.json
+
+# Frontend build tooling (generated classic bundles remain tracked)
+/frontend/node_modules/
+/_site/
