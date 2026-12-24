@@ -147,3 +147,12 @@ Comparison against the documented RP-01 baseline, same synthetic fixture sizes a
 | 500 | 331.07–335.43 | 9.67–9.92 | 209.36–215.17 | 206.49–214.42 |
 
 All current catalog samples met the preliminary 300 ms target. Activity improved markedly; the 30/100-entry catalog timings increased on this different CI run, so no claim of universal performance improvement or production capacity. Catalog sizes unchanged at 28862/96203/481403 bytes. The new run produced artifact 17709608843; this checkpoint uses the directly reviewed job log, not a downloaded/independently verified artifact. Constrained and sustained resource profiles, mixed-platform runtime evidence, and integrated PostgreSQL read/write HTTP/WS and file recovery remain outstanding. First read-path increment verified; GO only for the remaining RP02-04 work, not RP02-05 or production. This checkpoint changes documentation only; the exact executable candidate is the SHA above.
+
+
+### RP02-04 write/runtime candidate (2026-12-24)
+
+Parent draft PR #41 HEAD `b3f616ac633be611d21a1760edbd5ca01fdc3b77`: verified repeat CI [51446676930](https://github.com/indie-master/retro-portal/actions/runs/51446676930), Security [51446676894](https://github.com/indie-master/retro-portal/actions/runs/51446676894), Runtime [51446676902](https://github.com/indie-master/retro-portal/actions/runs/51446676902); 7/7 jobs PASS. No change to specification, roadmap, acceptance or AGENTS.md.
+
+This stacked candidate implements migration 0004, normalized PostgreSQL transactional write repository, durable committed file intents, exclusive staging runtime lease, legacy HTTP/WS backend selection without JSON fallback/dual writes, bounded public v1 catalog contract, and isolated root-restricted file publication/deletion/recovery. [ADR-005](adr/005-postgres-runtime-and-file-intents.md) describes the forward-recovery boundary and UTC-day aggregate activity limitation. JSON remains default; production cutover is explicitly not authorized.
+
+Local Node 24: 21 targeted source/contract/inventory/file intent tests passed; changed Node and shell syntax checked. Real SQL, Docker, browser, constrained 30/100/500 and sustained load, dependency/code security checks are wired into hosted CI, not claimed passed locally. Candidate acceptance and RP02-05 gate remain pending exact hosted evidence. No production, main merge, release or change to approved requirements.

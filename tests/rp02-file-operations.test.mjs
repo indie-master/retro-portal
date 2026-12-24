@@ -1,0 +1,28 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import { createFileOperations } from '../backend/db/file-operations.js';
+test('file intents prepare without modifying public files, recover idempotently and fail closed on conflict',async t=>{
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'rp02-files-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const files=createFileOperations({rom:root});
+  const staged=await files.allocate('rom','nested/game.gen');
+  await fs.writeFile(staged.file,'new');
+  const target=path.join(root,'nested/game.gen');
+  const publish=await files.preparePublish('rom',staged.source,'nested/game.gen');
+  await assert.rejects(fs.stat(target),{code:'ENOENT'});
+  await fs.writeFile(target,'foreign');
+  await assert.rejects(files.complete(publish),/file-operation-conflict/);
+  assert.equal(await fs.readFile(target,'utf8'),'foreign');
+  await fs.unlink(target);
+  await files.complete(publish);await files.complete(publish);
+  assert.equal(await fs.readFile(target,'utf8'),'new');
+  const del=await files.prepareDelete('rom','nested/game.gen');
+  assert.equal(await fs.readFile(target,'utf8'),'new');
+  await files.complete(del);await files.complete(del);
+  await assert.rejects(fs.stat(target),{code:'ENOENT'});
+  await fs.symlink('/tmp',path.join(root,'link'));
+  await assert.rejects(files.allocate('rom','link/unsafe.gen'),/file-operation-conflict/);
+  await assert.rejects(files.allocate('rom','../unsafe.gen'),/file-operation-conflict/);
+});

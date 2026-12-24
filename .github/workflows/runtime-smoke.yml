@@ -171,6 +171,20 @@ jobs:
             exit 1
           fi
 
+      - name: Verify isolated PostgreSQL runtime, real browser and constrained load
+        env:
+          RP02_DISPOSABLE_RUNTIME: '1'
+        run: bash scripts/rp02-runtime-smoke.sh
+
+      - name: Upload RP02 PostgreSQL runtime evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rp02-pg-runtime
+          path: ${{ runner.temp }}/rp02-pg-runtime/
+          if-no-files-found: ignore
+          retention-days: 14
+
       - name: Upload RP-01 synthetic baseline evidence
         if: always()
         uses: actions/upload-artifact@v4

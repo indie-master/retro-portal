@@ -30,7 +30,7 @@ function readOrCreate(file, contents) {
 }
 
 try {
-  readOrCreate(catalogFile, () => fs.readFileSync(catalogTemplate));
+  if ((process.env.RP02_CATALOG_BACKEND ?? 'json') === 'json') readOrCreate(catalogFile, () => fs.readFileSync(catalogTemplate));
   const configuredToken = process.env.ADMIN_TOKEN;
   const token = configuredToken || readOrCreate(
     tokenFile, () => `${crypto.randomBytes(24).toString('hex')}\n`

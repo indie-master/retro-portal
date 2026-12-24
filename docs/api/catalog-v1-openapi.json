@@ -1,0 +1,21 @@
+{
+  "openapi": "3.1.0",
+  "info": {"title":"Retro Portal catalog v1","version":"1.0.0"},
+  "paths": {
+    "/api/v1/catalog/games": {
+      "get": {
+        "summary":"Bounded page of public playable legacy-compatible games",
+        "description":"Cursor advances across public, enabled, supported discovery candidates in ASCII legacy-ID order. Runtime/asset checks can yield a short or empty page with a non-null next cursor. No snapshot consistency is guaranteed across concurrent changes. A cursor does not grant asset access.",
+        "parameters":[
+          {"in":"query","name":"limit","schema":{"type":"integer","minimum":1,"maximum":100,"default":30}},
+          {"in":"query","name":"after","schema":{"type":"string","pattern":"^[a-z0-9][a-z0-9-]{1,79}$"}}
+        ],
+        "responses":{
+          "200":{"description":"Page","content":{"application/json":{"schema":{"type":"object","required":["games","next"],"properties":{"games":{"type":"array","maxItems":100,"items":{"type":"object","required":["id","gameId","title","publicVisible"],"properties":{"id":{"type":"string"},"gameId":{"type":"integer"},"title":{"type":"string"},"publicVisible":{"const":true}}}},"next":{"type":["string","null"]}}}}}},
+          "400":{"description":"Invalid limit or cursor"},
+          "503":{"description":"Catalog unavailable or pending file recovery"}
+        }
+      }
+    }
+  }
+}

@@ -35,15 +35,22 @@ export function createLibraryDelete({ repository, romRoot, coverRoot, io = fs })
         staged.push({ target, temporary, label });
       } catch (error) { if (error.code !== 'ENOENT') throw error; }
     }
-    return repository.mutate(async data => {
+    return repository.mutate(async (data, files) => {
       const index = data.games.findIndex(game => game.id === id);
       if (index < 0) throw Object.assign(new Error('game-not-found'), { status: 404 });
       const [game] = data.games.splice(index, 1);
-      if (purge && !game.demo) {
+      if (purge && !game.demo && !(files && game.tags?.includes('homebrew'))) {
         const rom = relative(game.rom);
         const cover = coverRelative(game.cover);
-        if (rom && !data.games.some(other => relative(other.rom) === rom)) await stage(romRoot, rom, `rom:${game.rom}`);
-        if (cover && !data.games.some(other => coverRelative(other.cover) === cover)) await stage(coverRoot, cover, `cover:${cover}`);
+        if (rom && !data.games.some(other => relative(other.rom) === rom)) {
+          if (files) { if (await files.delete('rom',rom)) staged.push({label:`rom:${game.rom}`}); }
+          else await stage(romRoot, rom, `rom:${game.rom}`);
+        }
+        if (cover && !data.games.some(other => coverRelative(other.cover) === cover ||
+          (files && coverRelative(other.pendingMetadata?.cover) === cover))) {
+          if (files) { if (await files.delete('cover',cover)) staged.push({label:`cover:${cover}`}); }
+          else await stage(coverRoot, cover, `cover:${cover}`);
+        }
       }
       return { ok: true, id, purge, removed: staged.map(item => item.label) };
     }, {

@@ -29,6 +29,10 @@ async function installFixtures() {
 
   // This is an isolated catalog fixture for the bundled PCSX-ReARMed HLE BIOS.
   // Commercial games still use their configured BIOS requirement.
+  if (process.env.RP02_DISPOSABLE_RUNTIME === '1') {
+    assert.ok(games.every(game=>game.biosRequired===false&&game.playable===true));
+    return games;
+  }
   const filename = 'catalog/runtime-games.json';
   const catalog = JSON.parse(await fs.readFile(filename, 'utf8'));
   for (const game of games) catalog.games.find(entry => entry.id === game.id).bios = [];

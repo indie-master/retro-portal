@@ -3,11 +3,14 @@
 export function createCatalogReader({ readCatalog, hydrate, placeholderCover }) {
   async function select(ids, publicOnly) {
     const wanted = ids === undefined ? null : new Set(ids);
-    const records = (await readCatalog()).filter(record =>
+    const records = (await readCatalog(ids)).filter(record =>
       record.enabled !== false && (!wanted || wanted.has(record.id)) &&
       (!publicOnly || record.public !== false));
     const games = await Promise.all(records.map(hydrate));
     if (!publicOnly) return games;
+    return publicProjection(games);
+  }
+  async function publicProjection(games) {
     const visible = games.filter(game => game.publicVisible);
     const placeholder = visible.some(game => !game.cover) ? await placeholderCover() : '';
     return visible.map(({ screenshotStatus, pendingMetadata, ...game }) => ({
@@ -15,6 +18,7 @@ export function createCatalogReader({ readCatalog, hydrate, placeholderCover }) 
     }));
   }
   return {
+    projectPublic: async records => publicProjection(await Promise.all(records.map(hydrate))),
     getGames: () => select(undefined, false),
     getPublicGames: ids => select(ids, true),
     async getGame(id) { return (await select([id], false))[0]; },
@@ -38,9 +42,9 @@ export function rankCounts(counts, limit) {
   return Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, limit);
 }
 
-export async function readActivity({ presence, launches, cutoff, getPublicGames, limit = 6 }) {
+export async function readActivity({ presence, launches, cutoff, getPublicGames, limit = 6, rankedPopular }) {
   const current = rankCounts(presence.byGame, limit);
-  const popular = rankLaunches(launches, cutoff, limit);
+  const popular = rankedPopular ?? rankLaunches(launches, cutoff, limit);
   // Apply the top-N limit BEFORE filtering invisible records, as in the legacy
   // HTTP contract; never backfill results with lower-ranked games.
   const ids = [...new Set([...current, ...popular].map(([id]) => id))];

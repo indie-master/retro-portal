@@ -4,12 +4,12 @@ import { inventoryLegacy } from './legacy-inventory.js';
 
 const tables=['platforms','games','rom_assets','bios_assets','game_variants','variant_bios','artwork','daily_launch_counts','unmatched_launch_counts'];
 const hash=s=>createHash('sha256').update(s).digest('hex');
-function uuid(namespace,key) {
+export function uuid(namespace,key) {
   const h=hash('retro-portal-legacy-v1:'+namespace+':'+key).slice(0,32);
   // UUID version 8: application-defined deterministic SHA-256 namespace.
   return h.slice(0,8)+'-'+h.slice(8,12)+'-8'+h.slice(13,16)+'-a'+h.slice(17,20)+'-'+h.slice(20);
 }
-function canonical(value) {
+export function canonical(value) {
   if(Array.isArray(value)) return '['+value.map(canonical).join(',')+']';
   if(value!==null&&typeof value==='object') return '{'+Object.keys(value).sort().map(k=>JSON.stringify(k)+':'+canonical(value[k])).join(',')+'}';
   return JSON.stringify(value);
@@ -84,7 +84,15 @@ export async function importLegacy(pool,root,kind,{afterWrite}={}) {
     await client.query("SELECT pg_advisory_xact_lock($1::bigint)",['647292001722002']);
     // Block other writers even if they do not participate in the advisory lock.
     await client.query('LOCK TABLE '+[...tables,'legacy_import'].map(t=>'retro.'+t).join(', ')+' IN SHARE ROW EXCLUSIVE MODE');
+    if ((await client.query('SELECT singleton FROM retro.catalog_runtime')).rowCount) throw new Error('RUNTIME_ALREADY_ACTIVATED');
     const ledger=(await client.query('SELECT * FROM retro.legacy_import WHERE singleton')).rows[0];
+    async function seedOrder() {
+      const expectedOrder=source.records.map((r,position)=>({variant_id:uuid('variant',r.raw.id),position:String(position)}));
+      const actualOrder=(await client.query('SELECT variant_id,position FROM retro.catalog_order ORDER BY position')).rows;
+      if(actualOrder.length) {
+        if(canonical(actualOrder)!==canonical(expectedOrder)) throw new Error('CATALOG_ORDER_DRIFT');
+      } else for(const row of expectedOrder) await client.query('INSERT INTO retro.catalog_order VALUES ($1,$2)',[row.variant_id,row.position]);
+    }
     const before=await readTarget(client);
     if(ledger) {
       if(ledger.source_digest!==source.sourceDigest||ledger.source_kind!==kind||
@@ -93,6 +101,7 @@ export async function importLegacy(pool,root,kind,{afterWrite}={}) {
          canonical(ledger.image_sources)!==canonical(source.imageSources)) throw new Error('SOURCE_SNAPSHOT_MISMATCH');
       if(ledger.target_digest!==targetDigest(before)) throw new Error('TARGET_DRIFT');
       verifyProjection(before,expected);
+      await seedOrder();
       return {status:'unchanged',sourceDigest:source.sourceDigest,targetDigest:ledger.target_digest,manifest:source.manifest};
     }
     if(tables.some(table=>before[table].length)) throw new Error('TARGET_NOT_EMPTY');
@@ -107,6 +116,7 @@ export async function importLegacy(pool,root,kind,{afterWrite}={}) {
     const actual=await readTarget(client);
     verifyProjection(actual,expected);
     const target=targetDigest(actual);
+    await seedOrder();
     await client.query('INSERT INTO retro.legacy_import(source_kind,source_digest,manifest,catalog_metadata,image_sources,target_digest) VALUES ($1,$2,$3,$4,$5,$6)',
       [kind,source.sourceDigest,source.manifest,source.catalogMetadata,source.imageSources===null?null:JSON.stringify(source.imageSources),target]);
     return {status:'imported',sourceDigest:source.sourceDigest,targetDigest:target,manifest:source.manifest};
