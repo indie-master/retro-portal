@@ -136,6 +136,9 @@ jobs:
           DEMO_SERVER_PID=$!
           for i in $(seq 1 20); do curl -fsS http://127.0.0.1:18092/ >/dev/null && break; sleep 1; done
           check rp02-frontend node tests/rp02-frontend-browser.cjs
+          export RP03_SCREENSHOTS_DIR="$RUNNER_TEMP/rp02-frontend/bit-shift"
+          check rp03-design-preview node tests/rp03-design-preview.cjs
+          unset RP03_SCREENSHOTS_DIR
           kill "$DEMO_SERVER_PID"
           check rp01-baseline node tests/rp01-baseline.cjs
           export RP01_DISPOSABLE_FIXTURE=1
