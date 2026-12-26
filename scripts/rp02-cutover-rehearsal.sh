@@ -45,7 +45,12 @@ rp02_rehearse_cutover() {
   "${legacy[@]}" up -d --force-recreate backend web
   wait_ready
   catalog legacy
+  local id
+  id=$(jq -er '.games[] | select(.id=="rp001-chd") | .id' "$backup/legacy.public")
+  curl -fsS --max-time 20 -X POST "$RETRO_PORTAL_URL/api/play/$id" | jq -e '.ok' >/dev/null
   stop_writers
+  test "$(stat -c %a catalog/stats.json)" = 600
+  jq -e --arg id "$id" '.launches | length == 1 and .[0].gameId == $id' catalog/stats.json >/dev/null
   phase 2 'Quiescent filesystem backup and independent extraction'
   save_files legacy
   # Use a separate uninitialized database to prove readiness fails without an
@@ -75,7 +80,7 @@ rp02_rehearse_cutover() {
   phase 4 'Import verified quiescent source and verify idempotence'
   export RP02_RUNTIME_DB=$target
   import_database "$target" "$work"
-  "${compose[@]}" run --rm -T -e RP_DB_NAME="$target" -v "$work:/snapshot:ro" migrate node db/import-cli.js import runtime /snapshot > "$backup/repeat.json"
+  "${compose[@]}" run --rm -T -e RP_DB_NAME="$target" --user "$(id -u):$(id -g)" -v "$work:/snapshot:ro" migrate node db/import-cli.js import runtime /snapshot > "$backup/repeat.json"
   jq -e '.status == "unchanged"' "$backup/repeat.json" >/dev/null
   inventory "$work" > "$backup/legacy.after-import"
   cmp "$legacy_manifest" "$backup/legacy.after-import"
@@ -85,21 +90,19 @@ rp02_rehearse_cutover() {
   catalog postgres
   same_catalog legacy postgres
   # Record a real post-cutover mutation; do not revert to stale JSON.
-  local id
-  id=$(jq -er '.games[] | select(.id=="rp001-chd") | .id' "$backup/postgres.public")
   curl -fsS --max-time 20 -X POST "$RETRO_PORTAL_URL/api/play/$id" | jq -e '.ok' >/dev/null
   printf 'post-cutover synthetic BIOS fixture' > "$backup/new-bios"
   curl -fsS --max-time 20 -H "$bearer" -H 'X-System: ps1' -H 'X-File-Name: rp02-rehearsal.bin' -H 'X-Bios-Name: rp02-rehearsal.bin' --data-binary @"$backup/new-bios" "$RETRO_PORTAL_URL/api/admin/upload/bios" > "$backup/upload.json"
   cmp "$backup/new-bios" games/bios/ps1/rp02-rehearsal.bin
   stop_writers
-  if "${compose[@]}" run --rm -T -e RP_DB_NAME="$target" -v "$work:/snapshot:ro" migrate node db/import-cli.js import runtime /snapshot > "$backup/active-import.log" 2>&1; then
+  if "${compose[@]}" run --rm -T -e RP_DB_NAME="$target" --user "$(id -u):$(id -g)" -v "$work:/snapshot:ro" migrate node db/import-cli.js import runtime /snapshot > "$backup/active-import.log" 2>&1; then
     echo 'FAIL: activated database accepted stale JSON import' >&2
     return 1
   fi
   grep -q RUNTIME_ALREADY_ACTIVATED "$backup/active-import.log"
   phase 6 'Coordinated post-write database and filesystem backup' 
   "${compose[@]}" run --rm -T -e RP_DB_NAME="$target" migrate node db/test/snapshot.js > "$backup/postgres.json"
-  jq -e '[.daily_launch_counts[].launches | tonumber] | add >= 1' "$backup/postgres.json" >/dev/null
+  jq -e '[.daily_launch_counts[].launches | tonumber] | add == 2' "$backup/postgres.json" >/dev/null
   jq -e '.bios_assets | any(.path == "ps1/rp02-rehearsal.bin")' "$backup/postgres.json" >/dev/null
   db pg_dump -Fc -h 127.0.0.1 -U rp02_admin "$target" > "$backup/postgres.dump"
   (cd "$backup"; sha256sum postgres.dump > postgres.sha256; sha256sum -c postgres.sha256 >/dev/null)

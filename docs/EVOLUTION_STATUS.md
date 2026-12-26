@@ -231,14 +231,14 @@ recorded in the approval. Preserve roadmap order: visual approval does not
 replace RP02-07 architecture acceptance or authorize deployment.
 
 Added an isolated JSON-to-PostgreSQL rehearsal to the existing runtime job:
-custom token, nested synthetic assets, source inventory and independently
+custom token, non-world-readable nested synthetic assets and actual private legacy launch history, source inventory and independently
 verified private archive, uninitialized DB readiness refusal and recovery
 to JSON before activation, repeat import, API parity, post-activation launch
 and BIOS write, refusal to import into active DB, coordinated stopped-writer
 dump/archive and fresh DB/filesystem recovery. Original runtime guest and load
 checks remain. See [ADR-006](adr/006-coordinated-migration-rehearsal.md).
 
-Local: backup manifest tests 3/3, frontend TypeScript/lint/test 2/2 and
+Local: backup manifest tests 3/3, existing repository/inventory/auth/file tests 18/18, frontend TypeScript/lint/test 2/2 and
 deterministic bundle verification PASS; shell syntax checked. Docker and
 PostgreSQL executables unavailable locally; hosted end-to-end checks pending
 on this candidate. This is a development rehearsal increment, not a complete

@@ -76,7 +76,7 @@ import_database(){
   local db=$1 snapshot=$2
   "${compose[@]}" exec -T postgres sh -ec 'export PGPASSWORD="$POSTGRES_PASSWORD"; createdb -h 127.0.0.1 -U "$POSTGRES_USER" "$1"' sh "$db"
   "${compose[@]}" run --rm -T -e RP_DB_NAME="$db" migrate
-  "${compose[@]}" run --rm -T -e RP_DB_NAME="$db" -v "$snapshot:/snapshot:ro" migrate node db/import-cli.js import runtime /snapshot >/dev/null
+  "${compose[@]}" run --rm -T -e RP_DB_NAME="$db" --user "$(id -u):$(id -g)" -v "$snapshot:/snapshot:ro" migrate node db/import-cli.js import runtime /snapshot >/dev/null
 }
 wait_ready(){
   for i in $(seq 1 40); do
@@ -98,7 +98,8 @@ printf 'fixture: not an executable ROM\n' > games/roms/nested/retained.gen
 printf 'fixture cover\n' > public/covers/library/nested/retained.txt
 printf 'fixture screenshot\n' > public/screenshots/library/nested/retained.txt
 chmod 0755 games/bios/nested games/roms/nested public/covers/library/nested public/screenshots/library/nested
-chmod 0644 games/bios/nested/retained.bin games/roms/nested/retained.gen public/covers/library/nested/retained.txt public/screenshots/library/nested/retained.txt
+chmod 0640 games/bios/nested/retained.bin games/roms/nested/retained.gen
+chmod 0644 public/covers/library/nested/retained.txt public/screenshots/library/nested/retained.txt
 # Keep the fixture files and directories (including unreferenced assets).
 # shellcheck source=/dev/null
 source scripts/rp02-cutover-rehearsal.sh
