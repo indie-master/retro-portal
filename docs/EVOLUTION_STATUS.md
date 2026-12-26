@@ -222,3 +222,26 @@ Final repeat of RP02-05 draft PR #43 at `212f7d799b20a08e2b359b3b0fe1693f6da19d9
 Owner rejected the previous charcoal/amber direction as too similar to production and requested a brighter geeky 8-bit style. Read-only inspection confirmed production already uses navy/teal, amber accents, rounded controls and a CRT hero. Separate review proposal `feature/rp03-bit-shift-design` introduces a distinctly violet/cyan/pink/yellow angular pixel interface, original pixel illustrations, one new RP badge concept, licensed embedded Press Start 2P with readable body text, four platform accents, responsive layouts and seven offline review screens: home/catalog, platform, game, player, admin, TV and local ROM. Only synthetic catalog rows and mock emulator artwork; no actual launches, writes, credentials or calls to portal/API.
 
 Real local Chromium rendered 7 desktop + 7 mobile at 390px + 1 landscape player at 844×390, with no page overflow after correcting mobile admin table containment. Search, genre filter, empty state, detail navigation, platform themes, EN/RU, CRT, fit and TV arrows/Enter passed. No page errors or HTTP(S) requests. A reusable browser contract test is included in runtime CI; new hosted CI is pending. This is a review prototype, not full production frontend implementation; final logo/icons, any audio, real-device and complete RP-03 acceptance remain outstanding. **NO-GO for full redesign implementation until the owner explicitly approves the visual direction**; no change to approved spec/roadmap/acceptance/AGENTS.md, runtime assets, API, emulator, identifiers, save data, main or production.
+
+### RP02-06 — coordinated migration rehearsal candidate (2026-12-26)
+
+Owner approved BIT SHIFT visual direction in PR #44 (comment 8069402617).
+Parent `726948d393029b30fcc3c1d5117c3cc368cc2862`, prior CI 8/8 PASS as
+recorded in the approval. Preserve roadmap order: visual approval does not
+replace RP02-07 architecture acceptance or authorize deployment.
+
+Added an isolated JSON-to-PostgreSQL rehearsal to the existing runtime job:
+custom token, nested synthetic assets, source inventory and independently
+verified private archive, uninitialized DB readiness refusal and recovery
+to JSON before activation, repeat import, API parity, post-activation launch
+and BIOS write, refusal to import into active DB, coordinated stopped-writer
+dump/archive and fresh DB/filesystem recovery. Original runtime guest and load
+checks remain. See [ADR-006](adr/006-coordinated-migration-rehearsal.md).
+
+Local: backup manifest tests 3/3, frontend TypeScript/lint/test 2/2 and
+deterministic bundle verification PASS; shell syntax checked. Docker and
+PostgreSQL executables unavailable locally; hosted end-to-end checks pending
+on this candidate. This is a development rehearsal increment, not a complete
+production-safe migration controller. RP02-06 acceptance and RP02-07 gate
+remain open; BIT SHIFT runtime integration not started. No production, main,
+release, credential or approved requirements change.

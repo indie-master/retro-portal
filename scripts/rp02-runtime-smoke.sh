@@ -8,6 +8,8 @@ umask 077
 source_root=$PWD
 work=$(mktemp -d "$RUNNER_TEMP/rp02-runtime-XXXXXX")
 project="rp02runtime-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+backup=$(mktemp -d "$RUNNER_TEMP/rp02-backup-XXXXXX")
+export ADMIN_TOKEN="$(openssl rand -hex 32)"
 export RP02_DB_PASSWORD="$(openssl rand -hex 32)"
 export RP02_RUNTIME_DB=rp02_import_browser
 export RETRO_PORTAL_URL=http://retro.localhost:18091
@@ -28,7 +30,7 @@ PORT=18091
 BIND_ADDR=127.0.0.1
 PUID=$(id -u)
 PGID=$(id -g)
-ADMIN_TOKEN=
+ADMIN_TOKEN=$ADMIN_TOKEN
 THEGAMESDB_API_KEY=
 WIKIPEDIA_METADATA=0
 AUTO_METADATA=0
@@ -42,7 +44,7 @@ cleanup(){
   docker rm -f "$webkit_container" >/dev/null 2>&1 || true
   "${compose[@]}" down -v --remove-orphans >/dev/null 2>&1 || status=1
   cd "$source_root"
-  rm -rf -- "$work"
+  rm -rf -- "$work" "$backup"
   exit "$status"
 }
 trap cleanup EXIT
@@ -85,11 +87,26 @@ wait_ready(){
   curl -sSI "$RETRO_PORTAL_URL/emulatorjs/data/loader.js" >&2 || true
   return 1
 }
-import_database "$RP02_RUNTIME_DB" "$work"
+# Only this isolated project is touched. A legacy writer is never running
+# during import, or alongside a PostgreSQL writer.
+legacy=(docker compose -p "$project" -f docker-compose.yml)
+printf '%s\n' "$ADMIN_TOKEN" > catalog/admin-token
+chmod 0600 catalog/admin-token
+mkdir -p games/bios/nested games/roms/nested public/covers/library/nested public/screenshots/library/nested
+printf 'fixture: not executable firmware\n' > games/bios/nested/retained.bin
+printf 'fixture: not an executable ROM\n' > games/roms/nested/retained.gen
+printf 'fixture cover\n' > public/covers/library/nested/retained.txt
+printf 'fixture screenshot\n' > public/screenshots/library/nested/retained.txt
+chmod 0755 games/bios/nested games/roms/nested public/covers/library/nested public/screenshots/library/nested
+chmod 0644 games/bios/nested/retained.bin games/roms/nested/retained.gen public/covers/library/nested/retained.txt public/screenshots/library/nested/retained.txt
+# Keep the fixture files and directories (including unreferenced assets).
+# shellcheck source=/dev/null
+source scripts/rp02-cutover-rehearsal.sh
+rp02_rehearse_cutover
 original=$(sha256sum catalog/runtime-games.json)
 "${compose[@]}" up -d backend web
 wait_ready
-echo 'PASS: imported PostgreSQL backend ready; starting real browser and Range checks'
+echo 'PASS: recovered PostgreSQL backend ready; starting real browser and Range checks'
 timeout --kill-after=15s 8m node tests/emulator-browser-smoke.cjs
 timeout --kill-after=15s 8m node tests/mobile-psx-browser-smoke.cjs chromium
 timeout --kill-after=15s 8m docker run --rm --init --network host --name "$webkit_container" \
